@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KCY — Shilingi</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{background:#f5f8fc;color:#0d1b2a;font-family:'Courier New',monospace;
+  min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:60px 20px 40px}
+
+.emblem{width:120px;height:120px;border-radius:50%;overflow:hidden;
+  border:3px solid #1156a0;margin-bottom:20px;
+  box-shadow:0 0 0 6px #f5f8fc,0 0 0 8px #1156a044}
+.emblem img{width:100%;height:100%;object-fit:cover}
+
+.ticker{font-size:11px;letter-spacing:.22em;color:#1156a0;margin-bottom:6px;text-transform:uppercase}
+.name{font-size:34px;font-weight:700;letter-spacing:-.01em;margin-bottom:5px}
+.tagline{font-size:12px;color:#3a5a7a;margin-bottom:44px;letter-spacing:.04em;text-align:center;max-width:480px}
+.rule{width:36px;height:1px;background:#1156a044;margin:0 auto 44px}
+
+.viewer{width:100%;max-width:920px}
+.viewer-head{display:flex;justify-content:space-between;align-items:center;
+  background:#070f1a;border:1px solid #1a3050;border-bottom:none;
+  border-radius:8px 8px 0 0;padding:11px 16px;gap:12px}
+.viewer-meta{font-size:11px;color:#1156a0;letter-spacing:.05em;flex:1;
+  min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.viewer-actions{display:flex;gap:8px;flex-shrink:0}
+.btn{background:none;border:1px solid #1156a0;color:#1156a0;
+  padding:4px 14px;border-radius:4px;cursor:pointer;
+  font-family:'Courier New',monospace;font-size:11px;letter-spacing:.06em;
+  transition:background .15s,color .15s;white-space:nowrap}
+.btn:hover{background:#1156a0;color:#070f1a}
+.viewer-body{background:#070f1a;border:1px solid #1a3050;
+  border-radius:0 0 8px 8px;overflow:auto;max-height:560px}
+pre{padding:16px 18px;font-size:11.5px;line-height:1.75;white-space:pre;tab-size:4}
+
+.ln{color:#1a3050;user-select:none;font-size:10.5px}
+.kw{color:#4ab4e8;font-weight:bold}
+.ty{color:#e8c84a}
+.cm{color:#1e5a3a}
+.st{color:#e89a4a}
+.nu{color:#8ad4c8}
+
+.foot{margin-top:32px;font-size:10px;color:#3a5a7a;letter-spacing:.1em;text-align:center}
+.toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);
+  background:#1156a0;color:#070f1a;padding:8px 20px;border-radius:6px;
+  font-size:12px;font-family:'Courier New',monospace;opacity:0;pointer-events:none;
+  transition:opacity .2s;font-weight:700;letter-spacing:.06em}
+.toast.show{opacity:1}
+
+@media(max-width:600px){
+  body{padding:40px 12px 30px}
+  .name{font-size:26px}
+  pre{font-size:10px}
+}
+</style>
+</head>
+<body>
+
+<div class="emblem"><svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;background:#1156a0">
+  <!-- M-Pesa inspired: phone + KES symbol -->
+  <rect x="38" y="22" width="44" height="72" rx="6" fill="white" opacity=".15"/>
+  <rect x="42" y="28" width="36" height="52" rx="3" fill="white" opacity=".2"/>
+  <!-- KES symbol centered -->
+  <text x="60" y="62" text-anchor="middle" font-family="Georgia,serif"
+        font-size="26" font-weight="bold" fill="white" opacity=".95">KES</text>
+  <!-- Peg line -->
+  <line x1="44" y1="72" x2="76" y2="72" stroke="white" stroke-width="2" opacity=".6"/>
+  <!-- Home button -->
+  <circle cx="60" cy="85" r="5" fill="white" opacity=".3"/>
+  <!-- Antenna dots -->
+  <circle cx="55" cy="31" r="2" fill="white" opacity=".5"/>
+  <rect x="59" y="29" width="12" height="3" rx="1.5" fill="white" opacity=".5"/>
+</svg></div>
+<div class="ticker">KCY</div>
+<div class="name">Shilingi</div>
+<div class="tagline">Kenya's Shilling On-Chain · 1 KCY = 1 KES · M-Pesa + Bank Wire · 3-of-5 Multisig · CBK Regulated</div>
+<div class="rule"></div>
+
+<div class="viewer">
+  <div class="viewer-head">
+    <span class="viewer-meta">KcyToken.sol &nbsp;·&nbsp; Solidity ^0.8.20 &nbsp;·&nbsp; OpenZeppelin v5 &nbsp;·&nbsp; 832 lines &nbsp;·&nbsp; Paste into Remix IDE</span>
+    <div class="viewer-actions">
+      <button class="btn" onclick="copyCode()">Copy</button>
+      <button class="btn" onclick="selectAll()">Select All</button>
+    </div>
+  </div>
+  <div class="viewer-body">
+    <pre id="code"><span class="ln">   1 </span><span class="cm">// SPDX-License-Identifier: MIT</span>
+<span class="ln">   2 </span><span class="kw">pragma</span> <span class="kw">solidity</span> ^<span class="nu">0</span>.<span class="nu">8</span>.<span class="nu">20</span>;
+<span class="ln">   3 </span>
+<span class="ln">   4 </span><span class="cm">/**</span>
+<span class="ln">   5 </span><span class="cm"> * @title  KcyToken — Kifaru Currency v4.0</span>
+<span class="ln">   6 </span><span class="cm"> * @notice Kifaru Protocol — KES-Backed Stablecoin</span>
+<span class="ln">   7 </span><span class="cm"> * @dev    OpenZeppelin v5: ERC20, ERC20Burnable, ERC20Permit,</span>
+<span class="ln">   8 </span><span class="cm"> *         AccessControl, Pausable, ReentrancyGuard</span>
+<span class="ln">   9 </span><span class="cm"> *</span>
+<span class="ln">  10 </span><span class="cm"> * ═══════════════════════════════════════════════════════════════════════</span>
+<span class="ln">  11 </span><span class="cm"> *  ARCHITECTURE</span>
+<span class="ln">  12 </span><span class="cm"> * ═══════════════════════════════════════════════════════════════════════</span>
+<span class="ln">  13 </span><span class="cm"> *  KcyToken is the kcy ERC-20 token. It works with:</span>
+<span class="ln">  14 </span><span class="cm"> *    • KcyReserveVault.sol  — holds KES fiat reserve, proof-of-reserve,</span>
+<span class="ln">  15 </span><span class="cm"> *                             bank wire integration, monthly attestations</span>
+<span class="ln">  16 </span><span class="cm"> *    • KycRegistry.sol      — 4-tier KYC, entity-level daily limits,</span>
+<span class="ln">  17 </span><span class="cm"> *                             sanctions screening (separate contract)</span>
+<span class="ln">  18 </span><span class="cm"> *</span>
+<span class="ln">  19 </span><span class="cm"> *  PEG: 1 kcy = 1 KES (Kenyan Shilling)</span>
+<span class="ln">  20 </span><span class="cm"> *</span>
+<span class="ln">  21 </span><span class="cm"> *  MINT RAILS</span>
+<span class="ln">  22 </span><span class="cm"> *  ──────────</span>
+<span class="ln">  23 </span><span class="cm"> *  Rail A — M-Pesa (Safaricom Daraja webhook):</span>
+<span class="ln">  24 </span><span class="cm"> *    • Oracle submits confirmed M-Pesa payment</span>
+<span class="ln">  25 </span><span class="cm"> *    • &lt; 500,000 KES: auto-minted by oracle (no multisig)</span>
+<span class="ln">  26 </span><span class="cm"> *    • ≥ 500,000 KES: requires 3-of-5 multisig approval</span>
+<span class="ln">  27 </span><span class="cm"> *    • Deduplication by M-Pesa transaction ID</span>
+<span class="ln">  28 </span><span class="cm"> *</span>
+<span class="ln">  29 </span><span class="cm"> *  Rail B — Bank Wire (Equity Bank / KCB open banking):</span>
+<span class="ln">  30 </span><span class="cm"> *    • Oracle submits confirmed bank credit</span>
+<span class="ln">  31 </span><span class="cm"> *    • ALL bank wire mints require 3-of-5 multisig</span>
+<span class="ln">  32 </span><span class="cm"> *    • Minimum Tier 2 KYC for all bank wire recipients</span>
+<span class="ln">  33 </span><span class="cm"> *    • AML check logged on-chain, FRC filing triggered above threshold</span>
+<span class="ln">  34 </span><span class="cm"> *</span>
+<span class="ln">  35 </span><span class="cm"> *  REDEEM</span>
+<span class="ln">  36 </span><span class="cm"> *  ──────</span>
+<span class="ln">  37 </span><span class="cm"> *  User burns kcy → oracle sends KES (M-Pesa or bank wire)</span>
+<span class="ln">  38 </span><span class="cm"> *  24-hour timeout: user can cancel if oracle fails</span>
+<span class="ln">  39 </span><span class="cm"> *  Timeout snapshotted at submission — immune to DAO changes</span>
+<span class="ln">  40 </span><span class="cm"> *</span>
+<span class="ln">  41 </span><span class="cm"> *  KYC TIERS (enforced via IKycRegistry)</span>
+<span class="ln">  42 </span><span class="cm"> *  ──────────────────────────────────────</span>
+<span class="ln">  43 </span><span class="cm"> *  Tier 0: anonymous, &lt; 50,000 KES / 24hr</span>
+<span class="ln">  44 </span><span class="cm"> *  Tier 1: National ID, &lt; 500,000 KES / 24hr</span>
+<span class="ln">  45 </span><span class="cm"> *  Tier 2: Full KYC, &lt; 10,000,000 KES / 24hr</span>
+<span class="ln">  46 </span><span class="cm"> *  Tier 3: AML+EDD, unlimited</span>
+<span class="ln">  47 </span><span class="cm"> *</span>
+<span class="ln">  48 </span><span class="cm"> *  FEES</span>
+<span class="ln">  49 </span><span class="cm"> *  ────</span>
+<span class="ln">  50 </span><span class="cm"> *  0.06% mint fee on every kcy mint (charged in kcy)</span>
+<span class="ln">  51 </span><span class="cm"> *  0.00% transfer fee (free transfers)</span>
+<span class="ln">  52 </span><span class="cm"> *  Fee split: 50% reserve / 30% ops / 20% kic buyback</span>
+<span class="ln">  53 </span><span class="cm"> *</span>
+<span class="ln">  54 </span><span class="cm"> *  GOVERNANCE</span>
+<span class="ln">  55 </span><span class="cm"> *  ──────────</span>
+<span class="ln">  56 </span><span class="cm"> *  VETO_ROLE: permanent, no sunset</span>
+<span class="ln">  57 </span><span class="cm"> *  kcy governance CAN NEVER whitelist compliance or KYC functions</span>
+<span class="ln">  58 </span><span class="cm"> *  CBK-controlled params hardcoded as unreachable in _applyParam</span>
+<span class="ln">  59 </span><span class="cm"> *</span>
+<span class="ln">  60 </span><span class="cm"> * ═══════════════════════════════════════════════════════════════════════</span>
+<span class="ln">  61 </span><span class="cm"> *</span>
+<span class="ln">  62 </span><span class="cm"> * ⚠ DO NOT DEPLOY until CBK e-money licence is granted.</span>
+<span class="ln">  63 </span><span class="cm"> *   Every kcy mint before then is an unlicensed financial service.</span>
+<span class="ln">  64 </span><span class="cm"> *</span>
+<span class="ln">  65 </span><span class="cm"> * @author Kifaru Protocol Ltd — Nairobi, Kenya</span>
+<span class="ln">  66 </span><span class="cm"> */</span>
+<span class="ln">  67 </span>
+<span class="ln">  68 </span><span class="kw">import</span> <span class="st">&quot;@openzeppelin/contracts/token/ERC20/ERC20.sol&quot;</span>;
+<span class="ln">  69 </span><span class="kw">import</span> <span class="st">&quot;@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol&quot;</span>;
+<span class="ln">  70 </span><span class="kw">import</span> <span class="st">&quot;@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol&quot;</span>;
+<span class="ln">  71 </span><span class="kw">import</span> <span class="st">&quot;@openzeppelin/contracts/access/AccessControl.sol&quot;</span>;
+<span class="ln">  72 </span><span class="kw">import</span> <span class="st">&quot;@openzeppelin/contracts/utils/Pausable.sol&quot;</span>;
+<span class="ln">  73 </span><span class="kw">import</span> <span class="st">&quot;@openzeppelin/contracts/utils/ReentrancyGuard.sol&quot;</span>;
+<span class="ln">  74 </span>
+<span class="ln">  75 </span><span class="cm">// ── External interfaces ───────────────────────────────────────────────</span>
+<span class="ln">  76 </span>
+<span class="ln">  77 </span><span class="kw">interface</span> IKycRegistry {
+<span class="ln">  78 </span>    <span class="kw">enum</span> Tier { NONE, TIER0, TIER1, TIER2, TIER3 }
+<span class="ln">  79 </span>    <span class="kw">function</span> getTier(<span class="ty">address</span> wallet)                               <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (Tier);
+<span class="ln">  80 </span>    <span class="kw">function</span> isSanctioned(<span class="ty">address</span> wallet)                          <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (<span class="ty">bool</span>);
+<span class="ln">  81 </span>    <span class="kw">function</span> canTransact(<span class="ty">address</span> wallet, <span class="ty">uint256</span> amountKESCents)   <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (<span class="ty">bool</span>);
+<span class="ln">  82 </span>    <span class="kw">function</span> recordVolume(<span class="ty">address</span> wallet, <span class="ty">uint256</span> amountKESCents)  <span class="kw">external</span> <span class="kw">returns</span> (<span class="ty">bool</span>);
+<span class="ln">  83 </span>}
+<span class="ln">  84 </span>
+<span class="ln">  85 </span><span class="kw">interface</span> IKcyReserveVault {
+<span class="ln">  86 </span>    <span class="kw">function</span> totalReserveKES()      <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (<span class="ty">uint256</span>);
+<span class="ln">  87 </span>    <span class="kw">function</span> isReserveSufficient()  <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (<span class="ty">bool</span>);
+<span class="ln">  88 </span>    <span class="kw">function</span> lastAttestationTime()  <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (<span class="ty">uint256</span>);
+<span class="ln">  89 </span>}
+<span class="ln">  90 </span>
+<span class="ln">  91 </span><span class="cm">// ─────────────────────────────────────────────────────────────────────</span>
+<span class="ln">  92 </span>
+<span class="ln">  93 </span><span class="kw">contract</span> KcyToken <span class="kw">is</span> ERC20, ERC20Burnable, ERC20Permit, AccessControl, Pausable, ReentrancyGuard {
+<span class="ln">  94 </span>
+<span class="ln">  95 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln">  96 </span><span class="cm">    //  ROLES</span>
+<span class="ln">  97 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln">  98 </span>
+<span class="ln">  99 </span>    <span class="ty">bytes32</span> <span class="kw">public</span> <span class="kw">constant</span> ORACLE_ROLE       = keccak256(<span class="st">&quot;ORACLE_ROLE&quot;</span>);
+<span class="ln"> 100 </span>    <span class="ty">bytes32</span> <span class="kw">public</span> <span class="kw">constant</span> MULTISIG_ROLE     = keccak256(<span class="st">&quot;MULTISIG_ROLE&quot;</span>);
+<span class="ln"> 101 </span>    <span class="ty">bytes32</span> <span class="kw">public</span> <span class="kw">constant</span> COMPLIANCE_ROLE   = keccak256(<span class="st">&quot;COMPLIANCE_ROLE&quot;</span>);
+<span class="ln"> 102 </span>    <span class="ty">bytes32</span> <span class="kw">public</span> <span class="kw">constant</span> VETO_ROLE         = keccak256(<span class="st">&quot;VETO_ROLE&quot;</span>);       // PERMANENT
+<span class="ln"> 103 </span>    <span class="ty">bytes32</span> <span class="kw">public</span> <span class="kw">constant</span> DAO_EXECUTOR_ROLE = keccak256(<span class="st">&quot;DAO_EXECUTOR_ROLE&quot;</span>);
+<span class="ln"> 104 </span>    <span class="ty">bytes32</span> <span class="kw">public</span> <span class="kw">constant</span> PAUSER_ROLE       = keccak256(<span class="st">&quot;PAUSER_ROLE&quot;</span>);
+<span class="ln"> 105 </span>
+<span class="ln"> 106 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 107 </span><span class="cm">    //  CONSTANTS</span>
+<span class="ln"> 108 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 109 </span>
+<span class="ln"> 110 </span>    <span class="ty">uint256</span> <span class="kw">public</span> <span class="kw">constant</span> BPS_DENOM               = <span class="nu">10_000</span>;
+<span class="ln"> 111 </span>    <span class="ty">uint256</span> <span class="kw">public</span> <span class="kw">constant</span> MINT_FEE_BPS            = <span class="nu">6</span>;       // <span class="nu">0</span>.<span class="nu">06</span>%
+<span class="ln"> 112 </span>    <span class="ty">uint256</span> <span class="kw">public</span> <span class="kw">constant</span> RESERVE_SHARE_BPS       = <span class="nu">5_000</span>;   // <span class="nu">50</span>%
+<span class="ln"> 113 </span>    <span class="ty">uint256</span> <span class="kw">public</span> <span class="kw">constant</span> OPS_SHARE_BPS           = <span class="nu">3_000</span>;   // <span class="nu">30</span>%
+<span class="ln"> 114 </span><span class="cm">    // Buyback = 20% (remainder)</span>
+<span class="ln"> 115 </span>
+<span class="ln"> 116 </span><span class="cm">    /// M-Pesa mints below this threshold auto-execute (no multisig needed)</span>
+<span class="ln"> 117 </span>    <span class="ty">uint256</span> <span class="kw">public</span> <span class="kw">constant</span> AUTO_MINT_THRESHOLD_KCY = <span class="nu">500_000</span> * 1e18; // <span class="nu">500</span>,<span class="nu">000</span> KCY = <span class="nu">500</span>,<span class="nu">000</span> KES
+<span class="ln"> 118 </span>
+<span class="ln"> 119 </span>    <span class="ty">uint256</span> <span class="kw">public</span> <span class="kw">constant</span> MULTISIG_THRESHOLD      = <span class="nu">3</span>;  // <span class="nu">3</span>-of-<span class="nu">5</span> signers required
+<span class="ln"> 120 </span>    <span class="ty">uint256</span> <span class="kw">public</span> <span class="kw">constant</span> VETO_WINDOW             = <span class="nu">48</span> hours;
+<span class="ln"> 121 </span>    <span class="ty">uint256</span> <span class="kw">public</span> <span class="kw">constant</span> KES_CENTS_PER_KES       = <span class="nu">100</span>; // <span class="nu">1</span> KES = <span class="nu">100</span> KES-cents
+<span class="ln"> 122 </span>
+<span class="ln"> 123 </span><span class="cm">    // FRC filing threshold: ≥ 1,000,000 KES triggers compliance report</span>
+<span class="ln"> 124 </span>    <span class="ty">uint256</span> <span class="kw">public</span> <span class="kw">constant</span> FRC_THRESHOLD_KCY       = <span class="nu">1_000_000</span> * 1e18;
+<span class="ln"> 125 </span>
+<span class="ln"> 126 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 127 </span><span class="cm">    //  FEE WALLETS</span>
+<span class="ln"> 128 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 129 </span>
+<span class="ln"> 130 </span>    <span class="ty">address</span> <span class="kw">public</span> reserveWallet;
+<span class="ln"> 131 </span>    <span class="ty">address</span> <span class="kw">public</span> opsWallet;
+<span class="ln"> 132 </span>    <span class="ty">address</span> <span class="kw">public</span> kicBuybackWallet;
+<span class="ln"> 133 </span>
+<span class="ln"> 134 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 135 </span><span class="cm">    //  EXTERNAL CONTRACTS</span>
+<span class="ln"> 136 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 137 </span>
+<span class="ln"> 138 </span>    IKycRegistry      <span class="kw">public</span> kycRegistry;
+<span class="ln"> 139 </span>    IKcyReserveVault  <span class="kw">public</span> reserveVault;
+<span class="ln"> 140 </span>
+<span class="ln"> 141 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 142 </span><span class="cm">    //  DAO-GOVERNABLE PARAMETERS</span>
+<span class="ln"> 143 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 144 </span>
+<span class="ln"> 145 </span>    <span class="ty">bool</span>    <span class="kw">public</span> mintFeeEnabled     = <span class="kw">true</span>;
+<span class="ln"> 146 </span>    <span class="ty">uint256</span> <span class="kw">public</span> redeemTimeoutHours = <span class="nu">24</span>;    // min <span class="nu">6</span>, max <span class="nu">168</span>
+<span class="ln"> 147 </span>    <span class="ty">uint256</span> <span class="kw">public</span> vetoOverrideQuorum = <span class="nu">100</span>;
+<span class="ln"> 148 </span>
+<span class="ln"> 149 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 150 </span><span class="cm">    //  MINT REQUEST SYSTEM</span>
+<span class="ln"> 151 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 152 </span>
+<span class="ln"> 153 </span>    <span class="kw">enum</span> MintSource { MPESA, BANK_WIRE }
+<span class="ln"> 154 </span>    <span class="kw">enum</span> MintStatus { PENDING, EXECUTED, REJECTED }
+<span class="ln"> 155 </span>
+<span class="ln"> 156 </span>    <span class="kw">struct</span> MintRequest {
+<span class="ln"> 157 </span>        <span class="ty">address</span>    recipient;
+<span class="ln"> 158 </span>        <span class="ty">uint256</span>    grossKcyAmount;   // gross KCY before fee
+<span class="ln"> 159 </span>        <span class="ty">uint256</span>    kesAmountCents;   // <span class="kw">for</span> KYC registry volume tracking
+<span class="ln"> 160 </span>        MintSource source;
+<span class="ln"> 161 </span>        MintStatus status;
+<span class="ln"> 162 </span>        <span class="ty">uint256</span>    submittedAt;
+<span class="ln"> 163 </span>        <span class="ty">uint256</span>    approvalCount;
+<span class="ln"> 164 </span>        <span class="ty">string</span>     externalTxId;    // M-Pesa txId or bank reference
+<span class="ln"> 165 </span>        <span class="ty">bool</span>       frcFiled;        // compliance report filed
+<span class="ln"> 166 </span>    }
+<span class="ln"> 167 </span>
+<span class="ln"> 168 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 169 </span><span class="cm">    //  STATE</span>
+<span class="ln"> 170 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 171 </span>
+<span class="ln"> 172 </span>    <span class="kw">mapping</span>(<span class="ty">bytes32</span> =&gt; MintRequest)              <span class="kw">public</span> mintRequests;
+<span class="ln"> 173 </span>    <span class="kw">mapping</span>(<span class="ty">bytes32</span> =&gt; <span class="kw">mapping</span>(<span class="ty">address</span> =&gt; <span class="ty">bool</span>)) <span class="kw">public</span> mintApprovals;
+<span class="ln"> 174 </span>    <span class="kw">mapping</span>(<span class="ty">string</span>  =&gt; <span class="ty">bool</span>)                     <span class="kw">public</span> processedTxIds;
+<span class="ln"> 175 </span>
+<span class="ln"> 176 </span><span class="cm">    // Redeem requests</span>
+<span class="ln"> 177 </span>    <span class="kw">struct</span> RedeemRequest {
+<span class="ln"> 178 </span>        <span class="ty">address</span> redeemer;
+<span class="ln"> 179 </span>        <span class="ty">uint256</span> kcyAmount;
+<span class="ln"> 180 </span>        <span class="ty">string</span>  payoutMethod;   // <span class="st">&quot;mpesa&quot;</span> or <span class="st">&quot;bank&quot;</span>
+<span class="ln"> 181 </span>        <span class="ty">string</span>  payoutRef;      // phone number or bank account
+<span class="ln"> 182 </span>        <span class="ty">bool</span>    fulfilled;
+<span class="ln"> 183 </span>        <span class="ty">bool</span>    cancelled;
+<span class="ln"> 184 </span>        <span class="ty">uint256</span> submittedAt;
+<span class="ln"> 185 </span>        <span class="ty">uint256</span> timeoutHours;   // snapshotted at submission — immune to DAO changes
+<span class="ln"> 186 </span>    }
+<span class="ln"> 187 </span>
+<span class="ln"> 188 </span>    <span class="kw">mapping</span>(<span class="ty">bytes32</span> =&gt; RedeemRequest) <span class="kw">public</span> redeemRequests;
+<span class="ln"> 189 </span>    <span class="ty">uint256</span> <span class="kw">private</span> _redeemNonce;
+<span class="ln"> 190 </span>    <span class="ty">uint256</span> <span class="kw">private</span> _mintNonce;
+<span class="ln"> 191 </span>
+<span class="ln"> 192 </span><span class="cm">    // Governance</span>
+<span class="ln"> 193 </span>    <span class="kw">struct</span> Proposal {
+<span class="ln"> 194 </span>        <span class="ty">string</span>  paramName;
+<span class="ln"> 195 </span>        <span class="ty">uint256</span> newValue;
+<span class="ln"> 196 </span>        <span class="ty">uint256</span> submittedAt;
+<span class="ln"> 197 </span>        <span class="ty">uint256</span> voteCount;
+<span class="ln"> 198 </span>        <span class="ty">bool</span>    executed;
+<span class="ln"> 199 </span>        <span class="ty">bool</span>    vetoed;
+<span class="ln"> 200 </span>        <span class="ty">bool</span>    overrideApproved;
+<span class="ln"> 201 </span>    }
+<span class="ln"> 202 </span>
+<span class="ln"> 203 </span>    <span class="kw">mapping</span>(<span class="ty">bytes32</span> =&gt; Proposal) <span class="kw">public</span> proposals;
+<span class="ln"> 204 </span>    <span class="kw">mapping</span>(<span class="ty">bytes32</span> =&gt; <span class="ty">uint256</span>)  <span class="kw">public</span> vetoDeadlines;
+<span class="ln"> 205 </span>
+<span class="ln"> 206 </span><span class="cm">    // Statistics</span>
+<span class="ln"> 207 </span>    <span class="ty">uint256</span> <span class="kw">public</span> totalMintFeesCollected;
+<span class="ln"> 208 </span>    <span class="ty">uint256</span> <span class="kw">public</span> totalKcyMinted;
+<span class="ln"> 209 </span>    <span class="ty">uint256</span> <span class="kw">public</span> totalKcyRedeemed;
+<span class="ln"> 210 </span>
+<span class="ln"> 211 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 212 </span><span class="cm">    //  EVENTS</span>
+<span class="ln"> 213 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 214 </span>
+<span class="ln"> 215 </span>    <span class="kw">event</span> MintRequestSubmitted(<span class="ty">bytes32</span> <span class="kw">indexed</span> requestId, <span class="ty">address</span> recipient, <span class="ty">uint256</span> gross, MintSource source, <span class="ty">string</span> txId);
+<span class="ln"> 216 </span>    <span class="kw">event</span> MintApproved(<span class="ty">bytes32</span> <span class="kw">indexed</span> requestId, <span class="ty">address</span> signer, <span class="ty">uint256</span> approvalCount);
+<span class="ln"> 217 </span>    <span class="kw">event</span> MintExecuted(<span class="ty">bytes32</span> <span class="kw">indexed</span> requestId, <span class="ty">address</span> recipient, <span class="ty">uint256</span> gross, <span class="ty">uint256</span> net, <span class="ty">uint256</span> fee);
+<span class="ln"> 218 </span>    <span class="kw">event</span> MintRejected(<span class="ty">bytes32</span> <span class="kw">indexed</span> requestId, <span class="ty">string</span> reason);
+<span class="ln"> 219 </span>    <span class="kw">event</span> MintFeeCharged(<span class="ty">bytes32</span> <span class="kw">indexed</span> requestId, <span class="ty">uint256</span> fee, <span class="ty">uint256</span> toReserve, <span class="ty">uint256</span> toOps, <span class="ty">uint256</span> toBuyback);
+<span class="ln"> 220 </span>    <span class="kw">event</span> FRCReportFiled(<span class="ty">bytes32</span> <span class="kw">indexed</span> requestId, <span class="ty">address</span> recipient, <span class="ty">uint256</span> amount);
+<span class="ln"> 221 </span>    <span class="kw">event</span> TxIdCleared(<span class="ty">string</span> txId, <span class="ty">bytes32</span> requestId);
+<span class="ln"> 222 </span>    <span class="kw">event</span> RedeemRequested(<span class="ty">bytes32</span> <span class="kw">indexed</span> redeemId, <span class="ty">address</span> redeemer, <span class="ty">uint256</span> amount, <span class="ty">string</span> method);
+<span class="ln"> 223 </span>    <span class="kw">event</span> RedeemFulfilled(<span class="ty">bytes32</span> <span class="kw">indexed</span> redeemId, <span class="ty">address</span> redeemer, <span class="ty">uint256</span> amount);
+<span class="ln"> 224 </span>    <span class="kw">event</span> RedeemCancelled(<span class="ty">bytes32</span> <span class="kw">indexed</span> redeemId, <span class="ty">address</span> redeemer, <span class="ty">uint256</span> amount);
+<span class="ln"> 225 </span>    <span class="kw">event</span> ComplianceAlert(<span class="ty">address</span> <span class="kw">indexed</span> wallet, <span class="ty">uint256</span> amount, <span class="ty">string</span> flag);
+<span class="ln"> 226 </span>    <span class="kw">event</span> ProposalSubmitted(<span class="ty">bytes32</span> <span class="kw">indexed</span> id, <span class="ty">string</span> param, <span class="ty">uint256</span> value, <span class="ty">uint256</span> deadline);
+<span class="ln"> 227 </span>    <span class="kw">event</span> VetoExercised(<span class="ty">bytes32</span> <span class="kw">indexed</span> id, <span class="ty">address</span> vetoer);
+<span class="ln"> 228 </span>    <span class="kw">event</span> VetoOverridden(<span class="ty">bytes32</span> <span class="kw">indexed</span> id, <span class="ty">uint256</span> votes);
+<span class="ln"> 229 </span>    <span class="kw">event</span> ProposalExecuted(<span class="ty">bytes32</span> <span class="kw">indexed</span> id, <span class="ty">string</span> param, <span class="ty">uint256</span> value);
+<span class="ln"> 230 </span>    <span class="kw">event</span> ReserveVaultSet(<span class="ty">address</span> vault);
+<span class="ln"> 231 </span>
+<span class="ln"> 232 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 233 </span><span class="cm">    //  ERRORS</span>
+<span class="ln"> 234 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 235 </span>
+<span class="ln"> 236 </span>    <span class="kw">error</span> DuplicateTxId(<span class="ty">string</span> txId);
+<span class="ln"> 237 </span>    <span class="kw">error</span> ZeroAddress();
+<span class="ln"> 238 </span>    <span class="kw">error</span> ZeroAmount();
+<span class="ln"> 239 </span>    <span class="kw">error</span> WalletsMustBeDistinct();
+<span class="ln"> 240 </span>    <span class="kw">error</span> WalletIsSanctioned(<span class="ty">address</span> wallet);
+<span class="ln"> 241 </span>    <span class="kw">error</span> KYCInsufficient(<span class="ty">address</span> wallet, <span class="ty">uint8</span> minTier);
+<span class="ln"> 242 </span>    <span class="kw">error</span> ExceedsDailyLimit(<span class="ty">address</span> wallet, <span class="ty">uint256</span> amount);
+<span class="ln"> 243 </span>    <span class="kw">error</span> RequestNotPending(<span class="ty">bytes32</span> id);
+<span class="ln"> 244 </span>    <span class="kw">error</span> AlreadyApproved(<span class="ty">address</span> signer);
+<span class="ln"> 245 </span>    <span class="kw">error</span> AlreadyExecuted(<span class="ty">bytes32</span> id);
+<span class="ln"> 246 </span>    <span class="kw">error</span> AlreadyRejected(<span class="ty">bytes32</span> id);
+<span class="ln"> 247 </span>    <span class="kw">error</span> InsufficientApprovals(<span class="ty">uint256</span> have, <span class="ty">uint256</span> need);
+<span class="ln"> 248 </span>    <span class="kw">error</span> ReserveInsufficient();
+<span class="ln"> 249 </span>    <span class="kw">error</span> TxIdNotRejected(<span class="ty">string</span> txId);
+<span class="ln"> 250 </span>    <span class="kw">error</span> RedeemNotFound(<span class="ty">bytes32</span> id);
+<span class="ln"> 251 </span>    <span class="kw">error</span> AlreadyFulfilled(<span class="ty">bytes32</span> id);
+<span class="ln"> 252 </span>    <span class="kw">error</span> RedeemAlreadyCancelled(<span class="ty">bytes32</span> id);
+<span class="ln"> 253 </span>    <span class="kw">error</span> TimeoutNotReached(<span class="ty">uint256</span> unlocksAt);
+<span class="ln"> 254 </span>    <span class="kw">error</span> ProposalAlreadyFinal(<span class="ty">bytes32</span> id);
+<span class="ln"> 255 </span>    <span class="kw">error</span> AlreadyVetoed(<span class="ty">bytes32</span> id);
+<span class="ln"> 256 </span>    <span class="kw">error</span> NotVetoed(<span class="ty">bytes32</span> id);
+<span class="ln"> 257 </span>    <span class="kw">error</span> VetoWindowClosed(<span class="ty">bytes32</span> id);
+<span class="ln"> 258 </span>    <span class="kw">error</span> VetoWindowStillOpen(<span class="ty">uint256</span> deadline);
+<span class="ln"> 259 </span>    <span class="kw">error</span> ProposalIsVetoed(<span class="ty">bytes32</span> id);
+<span class="ln"> 260 </span>    <span class="kw">error</span> InsufficientVotes(<span class="ty">uint256</span> have, <span class="ty">uint256</span> need);
+<span class="ln"> 261 </span>    <span class="kw">error</span> CBKControlledParam(<span class="ty">string</span> name);
+<span class="ln"> 262 </span>    <span class="kw">error</span> UnknownParam(<span class="ty">string</span> name);
+<span class="ln"> 263 </span>    <span class="kw">error</span> InvalidTimeout(<span class="ty">uint256</span> hours_, <span class="ty">uint256</span> min, <span class="ty">uint256</span> max);
+<span class="ln"> 264 </span>
+<span class="ln"> 265 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 266 </span><span class="cm">    //  CONSTRUCTOR</span>
+<span class="ln"> 267 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 268 </span>
+<span class="ln"> 269 </span>    <span class="kw">constructor</span>(
+<span class="ln"> 270 </span>        <span class="ty">address</span>    admin,
+<span class="ln"> 271 </span>        <span class="ty">address</span>    founder,
+<span class="ln"> 272 </span>        <span class="ty">address</span>    daoExecutor,
+<span class="ln"> 273 </span>        <span class="ty">address</span>    oracleWallet,
+<span class="ln"> 274 </span>        <span class="ty">address</span>    complianceOfficer,
+<span class="ln"> 275 </span>        <span class="ty">address</span>    _reserveWallet,
+<span class="ln"> 276 </span>        <span class="ty">address</span>    _opsWallet,
+<span class="ln"> 277 </span>        <span class="ty">address</span>    _kicBuyback,
+<span class="ln"> 278 </span>        <span class="ty">address</span>    _kycRegistry,
+<span class="ln"> 279 </span>        <span class="ty">address</span>[<span class="nu">5</span>] <span class="kw">memory</span> multisigSigners
+<span class="ln"> 280 </span>    )
+<span class="ln"> 281 </span>        ERC20(<span class="st">&quot;Kifaru Currency&quot;</span>, <span class="st">&quot;KCY&quot;</span>)
+<span class="ln"> 282 </span>        ERC20Permit(<span class="st">&quot;Kifaru Currency&quot;</span>)
+<span class="ln"> 283 </span>    {
+<span class="ln"> 284 </span>        <span class="kw">if</span> (admin == <span class="ty">address</span>(<span class="nu">0</span>) || founder == <span class="ty">address</span>(<span class="nu">0</span>))       <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 285 </span>        <span class="kw">if</span> (daoExecutor == <span class="ty">address</span>(<span class="nu">0</span>) || oracleWallet == <span class="ty">address</span>(<span class="nu">0</span>)) <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 286 </span>        <span class="kw">if</span> (complianceOfficer == <span class="ty">address</span>(<span class="nu">0</span>))                    <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 287 </span>        <span class="kw">if</span> (_reserveWallet == <span class="ty">address</span>(<span class="nu">0</span>) || _opsWallet == <span class="ty">address</span>(<span class="nu">0</span>) || _kicBuyback == <span class="ty">address</span>(<span class="nu">0</span>))
+<span class="ln"> 288 </span>            <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 289 </span>        <span class="kw">if</span> (_kycRegistry == <span class="ty">address</span>(<span class="nu">0</span>))                         <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 290 </span>        <span class="kw">if</span> (_reserveWallet == _opsWallet ||
+<span class="ln"> 291 </span>            _reserveWallet == _kicBuyback ||
+<span class="ln"> 292 </span>            _opsWallet == _kicBuyback)     <span class="kw">revert</span> WalletsMustBeDistinct();
+<span class="ln"> 293 </span>
+<span class="ln"> 294 </span>        _grantRole(DEFAULT_ADMIN_ROLE, admin);
+<span class="ln"> 295 </span>        _grantRole(DAO_EXECUTOR_ROLE,  daoExecutor);
+<span class="ln"> 296 </span>        _grantRole(VETO_ROLE,          founder);     // PERMANENT
+<span class="ln"> 297 </span>        _grantRole(PAUSER_ROLE,        admin);
+<span class="ln"> 298 </span>        _grantRole(ORACLE_ROLE,        oracleWallet);
+<span class="ln"> 299 </span>        _grantRole(COMPLIANCE_ROLE,    complianceOfficer);
+<span class="ln"> 300 </span>
+<span class="ln"> 301 </span>        <span class="kw">for</span> (<span class="ty">uint256</span> i; i &lt; <span class="nu">5</span>; i++) {
+<span class="ln"> 302 </span>            <span class="kw">if</span> (multisigSigners[i] == <span class="ty">address</span>(<span class="nu">0</span>)) <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 303 </span>            _grantRole(MULTISIG_ROLE, multisigSigners[i]);
+<span class="ln"> 304 </span>        }
+<span class="ln"> 305 </span>
+<span class="ln"> 306 </span>        reserveWallet    = _reserveWallet;
+<span class="ln"> 307 </span>        opsWallet        = _opsWallet;
+<span class="ln"> 308 </span>        kicBuybackWallet = _kicBuyback;
+<span class="ln"> 309 </span>        kycRegistry      = IKycRegistry(_kycRegistry);
+<span class="ln"> 310 </span><span class="cm">        // kcy starts at zero supply — every token backed by real KES</span>
+<span class="ln"> 311 </span>    }
+<span class="ln"> 312 </span>
+<span class="ln"> 313 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 314 </span><span class="cm">    //  MINT RAIL A — M-PESA</span>
+<span class="ln"> 315 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 316 </span>
+<span class="ln"> 317 </span><span class="cm">    /**</span>
+<span class="ln"> 318 </span><span class="cm">     * @notice Oracle submits a confirmed M-Pesa payment as a mint request.</span>
+<span class="ln"> 319 </span><span class="cm">     *</span>
+<span class="ln"> 320 </span><span class="cm">     *         Auto-executes if grossKcyAmount &lt; AUTO_MINT_THRESHOLD_KCY.</span>
+<span class="ln"> 321 </span><span class="cm">     *         Large mints (≥ threshold) require 3-of-5 multisig.</span>
+<span class="ln"> 322 </span><span class="cm">     *</span>
+<span class="ln"> 323 </span><span class="cm">     * @param recipient      Recipient wallet.</span>
+<span class="ln"> 324 </span><span class="cm">     * @param grossKcyAmount Gross KCY to mint (1:1 with KES, 18 decimals).</span>
+<span class="ln"> 325 </span><span class="cm">     * @param mpesaTxId      M-Pesa transaction ID (deduplication).</span>
+<span class="ln"> 326 </span><span class="cm">     */</span>
+<span class="ln"> 327 </span>    <span class="kw">function</span> submitMpesaMint(
+<span class="ln"> 328 </span>        <span class="ty">address</span>         recipient,
+<span class="ln"> 329 </span>        <span class="ty">uint256</span>         grossKcyAmount,
+<span class="ln"> 330 </span>        <span class="ty">string</span> <span class="kw">calldata</span> mpesaTxId
+<span class="ln"> 331 </span>    )
+<span class="ln"> 332 </span>        <span class="kw">external</span>
+<span class="ln"> 333 </span>        <span class="kw">onlyRole</span>(ORACLE_ROLE)
+<span class="ln"> 334 </span>        <span class="kw">whenNotPaused</span>
+<span class="ln"> 335 </span>        <span class="kw">nonReentrant</span>
+<span class="ln"> 336 </span>        <span class="kw">returns</span> (<span class="ty">bytes32</span> requestId)
+<span class="ln"> 337 </span>    {
+<span class="ln"> 338 </span>        <span class="kw">if</span> (recipient == <span class="ty">address</span>(<span class="nu">0</span>))   <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 339 </span>        <span class="kw">if</span> (grossKcyAmount == <span class="nu">0</span>)       <span class="kw">revert</span> ZeroAmount();
+<span class="ln"> 340 </span>        <span class="kw">if</span> (processedTxIds[mpesaTxId]) <span class="kw">revert</span> DuplicateTxId(mpesaTxId);
+<span class="ln"> 341 </span>        <span class="kw">if</span> (kycRegistry.isSanctioned(recipient)) <span class="kw">revert</span> WalletIsSanctioned(recipient);
+<span class="ln"> 342 </span>
+<span class="ln"> 343 </span><span class="cm">        // [FIX-v3-07] Multiply before divide to preserve sub-KES precision</span>
+<span class="ln"> 344 </span>        <span class="ty">uint256</span> kesAmountCents = (grossKcyAmount * KES_CENTS_PER_KES) / 1e18;
+<span class="ln"> 345 </span>
+<span class="ln"> 346 </span>        <span class="kw">if</span> (!kycRegistry.canTransact(recipient, kesAmountCents))
+<span class="ln"> 347 </span>            <span class="kw">revert</span> ExceedsDailyLimit(recipient, grossKcyAmount);
+<span class="ln"> 348 </span>
+<span class="ln"> 349 </span>        processedTxIds[mpesaTxId] = <span class="kw">true</span>;
+<span class="ln"> 350 </span>
+<span class="ln"> 351 </span>        requestId = _generateRequestId(recipient, grossKcyAmount, mpesaTxId);
+<span class="ln"> 352 </span>
+<span class="ln"> 353 </span>        mintRequests[requestId] = MintRequest({
+<span class="ln"> 354 </span>            recipient:      recipient,
+<span class="ln"> 355 </span>            grossKcyAmount: grossKcyAmount,
+<span class="ln"> 356 </span>            kesAmountCents: kesAmountCents,
+<span class="ln"> 357 </span>            source:         MintSource.MPESA,
+<span class="ln"> 358 </span>            status:         MintStatus.PENDING,
+<span class="ln"> 359 </span>            submittedAt:    block.timestamp,
+<span class="ln"> 360 </span>            approvalCount:  <span class="nu">0</span>,
+<span class="ln"> 361 </span>            externalTxId:   mpesaTxId,
+<span class="ln"> 362 </span>            frcFiled:       <span class="kw">false</span>
+<span class="ln"> 363 </span>        });
+<span class="ln"> 364 </span>
+<span class="ln"> 365 </span>        <span class="kw">emit</span> MintRequestSubmitted(requestId, recipient, grossKcyAmount, MintSource.MPESA, mpesaTxId);
+<span class="ln"> 366 </span>
+<span class="ln"> 367 </span><span class="cm">        // Auto-execute small mints</span>
+<span class="ln"> 368 </span>        <span class="kw">if</span> (grossKcyAmount &lt; AUTO_MINT_THRESHOLD_KCY) {
+<span class="ln"> 369 </span>            mintRequests[requestId].approvalCount = MULTISIG_THRESHOLD;
+<span class="ln"> 370 </span>            _executeMint(requestId);
+<span class="ln"> 371 </span>        }
+<span class="ln"> 372 </span>    }
+<span class="ln"> 373 </span>
+<span class="ln"> 374 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 375 </span><span class="cm">    //  MINT RAIL B — BANK WIRE</span>
+<span class="ln"> 376 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 377 </span>
+<span class="ln"> 378 </span><span class="cm">    /**</span>
+<span class="ln"> 379 </span><span class="cm">     * @notice Oracle submits a confirmed bank wire credit as a mint request.</span>
+<span class="ln"> 380 </span><span class="cm">     *         ALL bank wire mints require 3-of-5 multisig — no auto-execute.</span>
+<span class="ln"> 381 </span><span class="cm">     *         Requires minimum Tier 2 KYC for recipient.</span>
+<span class="ln"> 382 </span><span class="cm">     *</span>
+<span class="ln"> 383 </span><span class="cm">     * @param recipient      Recipient wallet.</span>
+<span class="ln"> 384 </span><span class="cm">     * @param grossKcyAmount Gross KCY to mint.</span>
+<span class="ln"> 385 </span><span class="cm">     * @param bankRef        Bank wire reference (deduplication).</span>
+<span class="ln"> 386 </span><span class="cm">     */</span>
+<span class="ln"> 387 </span>    <span class="kw">function</span> submitBankMint(
+<span class="ln"> 388 </span>        <span class="ty">address</span>         recipient,
+<span class="ln"> 389 </span>        <span class="ty">uint256</span>         grossKcyAmount,
+<span class="ln"> 390 </span>        <span class="ty">string</span> <span class="kw">calldata</span> bankRef
+<span class="ln"> 391 </span>    )
+<span class="ln"> 392 </span>        <span class="kw">external</span>
+<span class="ln"> 393 </span>        <span class="kw">onlyRole</span>(ORACLE_ROLE)
+<span class="ln"> 394 </span>        <span class="kw">whenNotPaused</span>
+<span class="ln"> 395 </span>        <span class="kw">nonReentrant</span>
+<span class="ln"> 396 </span>        <span class="kw">returns</span> (<span class="ty">bytes32</span> requestId)
+<span class="ln"> 397 </span>    {
+<span class="ln"> 398 </span>        <span class="kw">if</span> (recipient == <span class="ty">address</span>(<span class="nu">0</span>))  <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 399 </span>        <span class="kw">if</span> (grossKcyAmount == <span class="nu">0</span>)      <span class="kw">revert</span> ZeroAmount();
+<span class="ln"> 400 </span>        <span class="kw">if</span> (processedTxIds[bankRef])  <span class="kw">revert</span> DuplicateTxId(bankRef);
+<span class="ln"> 401 </span>        <span class="kw">if</span> (kycRegistry.isSanctioned(recipient)) <span class="kw">revert</span> WalletIsSanctioned(recipient);
+<span class="ln"> 402 </span>
+<span class="ln"> 403 </span>        IKycRegistry.Tier tier = kycRegistry.getTier(recipient);
+<span class="ln"> 404 </span>        <span class="kw">if</span> (<span class="ty">uint8</span>(tier) &lt; <span class="nu">2</span>) <span class="kw">revert</span> KYCInsufficient(recipient, <span class="nu">2</span>);
+<span class="ln"> 405 </span>
+<span class="ln"> 406 </span>        <span class="ty">uint256</span> kesAmountCents = (grossKcyAmount * KES_CENTS_PER_KES) / 1e18;
+<span class="ln"> 407 </span>        <span class="kw">if</span> (!kycRegistry.canTransact(recipient, kesAmountCents))
+<span class="ln"> 408 </span>            <span class="kw">revert</span> ExceedsDailyLimit(recipient, grossKcyAmount);
+<span class="ln"> 409 </span>
+<span class="ln"> 410 </span>        processedTxIds[bankRef] = <span class="kw">true</span>;
+<span class="ln"> 411 </span>
+<span class="ln"> 412 </span>        requestId = _generateRequestId(recipient, grossKcyAmount, bankRef);
+<span class="ln"> 413 </span>
+<span class="ln"> 414 </span>        mintRequests[requestId] = MintRequest({
+<span class="ln"> 415 </span>            recipient:      recipient,
+<span class="ln"> 416 </span>            grossKcyAmount: grossKcyAmount,
+<span class="ln"> 417 </span>            kesAmountCents: kesAmountCents,
+<span class="ln"> 418 </span>            source:         MintSource.BANK_WIRE,
+<span class="ln"> 419 </span>            status:         MintStatus.PENDING,
+<span class="ln"> 420 </span>            submittedAt:    block.timestamp,
+<span class="ln"> 421 </span>            approvalCount:  <span class="nu">0</span>,
+<span class="ln"> 422 </span>            externalTxId:   bankRef,
+<span class="ln"> 423 </span>            frcFiled:       <span class="kw">false</span>
+<span class="ln"> 424 </span>        });
+<span class="ln"> 425 </span>
+<span class="ln"> 426 </span>        <span class="kw">emit</span> MintRequestSubmitted(requestId, recipient, grossKcyAmount, MintSource.BANK_WIRE, bankRef);
+<span class="ln"> 427 </span><span class="cm">        // Bank wire mints NEVER auto-execute</span>
+<span class="ln"> 428 </span>    }
+<span class="ln"> 429 </span>
+<span class="ln"> 430 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 431 </span><span class="cm">    //  MULTISIG APPROVAL</span>
+<span class="ln"> 432 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 433 </span>
+<span class="ln"> 434 </span><span class="cm">    /**</span>
+<span class="ln"> 435 </span><span class="cm">     * @notice Multisig signer approves a pending mint request.</span>
+<span class="ln"> 436 </span><span class="cm">     *         Auto-executes at MULTISIG_THRESHOLD (3) approvals.</span>
+<span class="ln"> 437 </span><span class="cm">     */</span>
+<span class="ln"> 438 </span>    <span class="kw">function</span> approveMint(<span class="ty">bytes32</span> requestId)
+<span class="ln"> 439 </span>        <span class="kw">external</span>
+<span class="ln"> 440 </span>        <span class="kw">onlyRole</span>(MULTISIG_ROLE)
+<span class="ln"> 441 </span>        <span class="kw">whenNotPaused</span>
+<span class="ln"> 442 </span>        <span class="kw">nonReentrant</span>
+<span class="ln"> 443 </span>    {
+<span class="ln"> 444 </span>        MintRequest <span class="kw">storage</span> req = mintRequests[requestId];
+<span class="ln"> 445 </span>
+<span class="ln"> 446 </span>        <span class="kw">if</span> (req.status == MintStatus.EXECUTED) <span class="kw">revert</span> AlreadyExecuted(requestId);
+<span class="ln"> 447 </span>        <span class="kw">if</span> (req.status == MintStatus.REJECTED) <span class="kw">revert</span> AlreadyRejected(requestId);
+<span class="ln"> 448 </span>        <span class="kw">if</span> (req.status != MintStatus.PENDING)  <span class="kw">revert</span> RequestNotPending(requestId);
+<span class="ln"> 449 </span>        <span class="kw">if</span> (mintApprovals[requestId][msg.sender]) <span class="kw">revert</span> AlreadyApproved(msg.sender);
+<span class="ln"> 450 </span>
+<span class="ln"> 451 </span>        mintApprovals[requestId][msg.sender] = <span class="kw">true</span>;
+<span class="ln"> 452 </span>        req.approvalCount++;
+<span class="ln"> 453 </span>
+<span class="ln"> 454 </span>        <span class="kw">emit</span> MintApproved(requestId, msg.sender, req.approvalCount);
+<span class="ln"> 455 </span>
+<span class="ln"> 456 </span>        <span class="kw">if</span> (req.approvalCount &gt;= MULTISIG_THRESHOLD) {
+<span class="ln"> 457 </span>            _executeMint(requestId);
+<span class="ln"> 458 </span>        }
+<span class="ln"> 459 </span>    }
+<span class="ln"> 460 </span>
+<span class="ln"> 461 </span><span class="cm">    /**</span>
+<span class="ln"> 462 </span><span class="cm">     * @notice Compliance officer rejects a mint request.</span>
+<span class="ln"> 463 </span><span class="cm">     */</span>
+<span class="ln"> 464 </span>    <span class="kw">function</span> rejectMint(<span class="ty">bytes32</span> requestId, <span class="ty">string</span> <span class="kw">calldata</span> reason)
+<span class="ln"> 465 </span>        <span class="kw">external</span>
+<span class="ln"> 466 </span>        <span class="kw">onlyRole</span>(COMPLIANCE_ROLE)
+<span class="ln"> 467 </span>    {
+<span class="ln"> 468 </span>        MintRequest <span class="kw">storage</span> req = mintRequests[requestId];
+<span class="ln"> 469 </span>        <span class="kw">if</span> (req.status == MintStatus.EXECUTED) <span class="kw">revert</span> AlreadyExecuted(requestId);
+<span class="ln"> 470 </span>        req.status = MintStatus.REJECTED;
+<span class="ln"> 471 </span>        <span class="kw">emit</span> MintRejected(requestId, reason);
+<span class="ln"> 472 </span>    }
+<span class="ln"> 473 </span>
+<span class="ln"> 474 </span><span class="cm">    /**</span>
+<span class="ln"> 475 </span><span class="cm">     * @notice Compliance clears a rejected txId so the payment can be resubmitted.</span>
+<span class="ln"> 476 </span><span class="cm">     *         Only allowed on REJECTED requests — never on executed or pending.</span>
+<span class="ln"> 477 </span><span class="cm">     */</span>
+<span class="ln"> 478 </span>    <span class="kw">function</span> clearRejectedTxId(<span class="ty">bytes32</span> requestId) <span class="kw">external</span> <span class="kw">onlyRole</span>(COMPLIANCE_ROLE) {
+<span class="ln"> 479 </span>        MintRequest <span class="kw">storage</span> req = mintRequests[requestId];
+<span class="ln"> 480 </span>        <span class="kw">if</span> (req.status != MintStatus.REJECTED)
+<span class="ln"> 481 </span>            <span class="kw">revert</span> TxIdNotRejected(req.externalTxId);
+<span class="ln"> 482 </span>        processedTxIds[req.externalTxId] = <span class="kw">false</span>;
+<span class="ln"> 483 </span>        <span class="kw">emit</span> TxIdCleared(req.externalTxId, requestId);
+<span class="ln"> 484 </span>    }
+<span class="ln"> 485 </span>
+<span class="ln"> 486 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 487 </span><span class="cm">    //  REDEEM (kcy → KES)</span>
+<span class="ln"> 488 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 489 </span>
+<span class="ln"> 490 </span><span class="cm">    /**</span>
+<span class="ln"> 491 </span><span class="cm">     * @notice Lock kcy and request KES payout off-chain.</span>
+<span class="ln"> 492 </span><span class="cm">     *</span>
+<span class="ln"> 493 </span><span class="cm">     * Flow:</span>
+<span class="ln"> 494 </span><span class="cm">     *   1. kcy locked in contract (not burned yet)</span>
+<span class="ln"> 495 </span><span class="cm">     *   2. Oracle picks up RedeemRequested event, sends KES</span>
+<span class="ln"> 496 </span><span class="cm">     *   3. Oracle calls confirmRedeem() → kcy burned</span>
+<span class="ln"> 497 </span><span class="cm">     *   4. On oracle failure: user calls cancelRedeem() after timeout</span>
+<span class="ln"> 498 </span><span class="cm">     *</span>
+<span class="ln"> 499 </span><span class="cm">     * @param kcyAmount    Amount of kcy to redeem.</span>
+<span class="ln"> 500 </span><span class="cm">     * @param payoutMethod &quot;mpesa&quot; or &quot;bank&quot;</span>
+<span class="ln"> 501 </span><span class="cm">     * @param payoutRef    Phone number or bank account reference.</span>
+<span class="ln"> 502 </span><span class="cm">     */</span>
+<span class="ln"> 503 </span>    <span class="kw">function</span> redeem(
+<span class="ln"> 504 </span>        <span class="ty">uint256</span>         kcyAmount,
+<span class="ln"> 505 </span>        <span class="ty">string</span> <span class="kw">calldata</span> payoutMethod,
+<span class="ln"> 506 </span>        <span class="ty">string</span> <span class="kw">calldata</span> payoutRef
+<span class="ln"> 507 </span>    )
+<span class="ln"> 508 </span>        <span class="kw">external</span>
+<span class="ln"> 509 </span>        <span class="kw">whenNotPaused</span>
+<span class="ln"> 510 </span>        <span class="kw">nonReentrant</span>
+<span class="ln"> 511 </span>        <span class="kw">returns</span> (<span class="ty">bytes32</span> redeemId)
+<span class="ln"> 512 </span>    {
+<span class="ln"> 513 </span>        <span class="kw">if</span> (kcyAmount == <span class="nu">0</span>) <span class="kw">revert</span> ZeroAmount();
+<span class="ln"> 514 </span>        <span class="kw">if</span> (kycRegistry.isSanctioned(msg.sender)) <span class="kw">revert</span> WalletIsSanctioned(msg.sender);
+<span class="ln"> 515 </span>
+<span class="ln"> 516 </span>        <span class="ty">uint256</span> kesAmountCents = (kcyAmount * KES_CENTS_PER_KES) / 1e18;
+<span class="ln"> 517 </span>        <span class="kw">if</span> (!kycRegistry.canTransact(msg.sender, kesAmountCents))
+<span class="ln"> 518 </span>            <span class="kw">revert</span> ExceedsDailyLimit(msg.sender, kcyAmount);
+<span class="ln"> 519 </span>
+<span class="ln"> 520 </span><span class="cm">        // Lock kcy in contract</span>
+<span class="ln"> 521 </span>        _transfer(msg.sender, <span class="ty">address</span>(<span class="kw">this</span>), kcyAmount);
+<span class="ln"> 522 </span>
+<span class="ln"> 523 </span>        redeemId = keccak256(abi.encodePacked(msg.sender, kcyAmount, _redeemNonce++, block.timestamp));
+<span class="ln"> 524 </span>
+<span class="ln"> 525 </span><span class="cm">        // [FIX-v3-08] Snapshot timeout at submission — DAO changes don&#x27;t affect existing redeems</span>
+<span class="ln"> 526 </span>        redeemRequests[redeemId] = RedeemRequest({
+<span class="ln"> 527 </span>            redeemer:     msg.sender,
+<span class="ln"> 528 </span>            kcyAmount:    kcyAmount,
+<span class="ln"> 529 </span>            payoutMethod: payoutMethod,
+<span class="ln"> 530 </span>            payoutRef:    payoutRef,
+<span class="ln"> 531 </span>            fulfilled:    <span class="kw">false</span>,
+<span class="ln"> 532 </span>            cancelled:    <span class="kw">false</span>,
+<span class="ln"> 533 </span>            submittedAt:  block.timestamp,
+<span class="ln"> 534 </span>            timeoutHours: redeemTimeoutHours
+<span class="ln"> 535 </span>        });
+<span class="ln"> 536 </span>
+<span class="ln"> 537 </span>        kycRegistry.recordVolume(msg.sender, kesAmountCents);
+<span class="ln"> 538 </span>
+<span class="ln"> 539 </span>        <span class="kw">emit</span> RedeemRequested(redeemId, msg.sender, kcyAmount, payoutMethod);
+<span class="ln"> 540 </span>    }
+<span class="ln"> 541 </span>
+<span class="ln"> 542 </span><span class="cm">    /**</span>
+<span class="ln"> 543 </span><span class="cm">     * @notice Oracle confirms KES was sent. Burns locked kcy.</span>
+<span class="ln"> 544 </span><span class="cm">     *         Oracle MUST check RedeemCancelled events before paying out.</span>
+<span class="ln"> 545 </span><span class="cm">     */</span>
+<span class="ln"> 546 </span>    <span class="kw">function</span> confirmRedeem(<span class="ty">bytes32</span> redeemId)
+<span class="ln"> 547 </span>        <span class="kw">external</span>
+<span class="ln"> 548 </span>        <span class="kw">onlyRole</span>(ORACLE_ROLE)
+<span class="ln"> 549 </span>        <span class="kw">nonReentrant</span>
+<span class="ln"> 550 </span>    {
+<span class="ln"> 551 </span>        RedeemRequest <span class="kw">storage</span> req = redeemRequests[redeemId];
+<span class="ln"> 552 </span>        <span class="kw">if</span> (req.redeemer == <span class="ty">address</span>(<span class="nu">0</span>)) <span class="kw">revert</span> RedeemNotFound(redeemId);
+<span class="ln"> 553 </span>        <span class="kw">if</span> (req.fulfilled)              <span class="kw">revert</span> AlreadyFulfilled(redeemId);
+<span class="ln"> 554 </span>        <span class="kw">if</span> (req.cancelled)              <span class="kw">revert</span> RedeemAlreadyCancelled(redeemId);
+<span class="ln"> 555 </span>
+<span class="ln"> 556 </span>        req.fulfilled    = <span class="kw">true</span>;
+<span class="ln"> 557 </span>        totalKcyRedeemed += req.kcyAmount;
+<span class="ln"> 558 </span>
+<span class="ln"> 559 </span>        _burn(<span class="ty">address</span>(<span class="kw">this</span>), req.kcyAmount);
+<span class="ln"> 560 </span>        <span class="kw">emit</span> RedeemFulfilled(redeemId, req.redeemer, req.kcyAmount);
+<span class="ln"> 561 </span>    }
+<span class="ln"> 562 </span>
+<span class="ln"> 563 </span><span class="cm">    /**</span>
+<span class="ln"> 564 </span><span class="cm">     * @notice User cancels redeem after snapshotted timeout. Reclaims locked kcy.</span>
+<span class="ln"> 565 </span><span class="cm">     *         Emits RedeemCancelled — oracle must see this before paying KES.</span>
+<span class="ln"> 566 </span><span class="cm">     */</span>
+<span class="ln"> 567 </span>    <span class="kw">function</span> cancelRedeem(<span class="ty">bytes32</span> redeemId) <span class="kw">external</span> <span class="kw">nonReentrant</span> {
+<span class="ln"> 568 </span>        RedeemRequest <span class="kw">storage</span> req = redeemRequests[redeemId];
+<span class="ln"> 569 </span>        <span class="kw">if</span> (req.redeemer != msg.sender)  <span class="kw">revert</span> RedeemNotFound(redeemId);
+<span class="ln"> 570 </span>        <span class="kw">if</span> (req.fulfilled)               <span class="kw">revert</span> AlreadyFulfilled(redeemId);
+<span class="ln"> 571 </span>        <span class="kw">if</span> (req.cancelled)               <span class="kw">revert</span> RedeemAlreadyCancelled(redeemId);
+<span class="ln"> 572 </span>
+<span class="ln"> 573 </span>        <span class="ty">uint256</span> unlocksAt = req.submittedAt + (req.timeoutHours * <span class="nu">1</span> hours);
+<span class="ln"> 574 </span>        <span class="kw">if</span> (block.timestamp &lt; unlocksAt) <span class="kw">revert</span> TimeoutNotReached(unlocksAt);
+<span class="ln"> 575 </span>
+<span class="ln"> 576 </span>        req.cancelled = <span class="kw">true</span>;
+<span class="ln"> 577 </span>        _transfer(<span class="ty">address</span>(<span class="kw">this</span>), msg.sender, req.kcyAmount);
+<span class="ln"> 578 </span>        <span class="kw">emit</span> RedeemCancelled(redeemId, msg.sender, req.kcyAmount);
+<span class="ln"> 579 </span>    }
+<span class="ln"> 580 </span>
+<span class="ln"> 581 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 582 </span><span class="cm">    //  ERC20 TRANSFER — NO FEE + SANCTIONS</span>
+<span class="ln"> 583 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 584 </span>
+<span class="ln"> 585 </span><span class="cm">    /**</span>
+<span class="ln"> 586 </span><span class="cm">     * @dev Transfers are free. Sanctions checked on all user transfers.</span>
+<span class="ln"> 587 </span><span class="cm">     */</span>
+<span class="ln"> 588 </span>    <span class="kw">function</span> _update(<span class="ty">address</span> from, <span class="ty">address</span> to, <span class="ty">uint256</span> amount) <span class="kw">internal</span> <span class="kw">override</span> {
+<span class="ln"> 589 </span>        <span class="kw">if</span> (from != <span class="ty">address</span>(<span class="nu">0</span>) &amp;&amp; to != <span class="ty">address</span>(<span class="nu">0</span>) &amp;&amp;
+<span class="ln"> 590 </span>            from != <span class="ty">address</span>(<span class="kw">this</span>) &amp;&amp;
+<span class="ln"> 591 </span>            <span class="ty">address</span>(kycRegistry) != <span class="ty">address</span>(<span class="nu">0</span>) &amp;&amp;
+<span class="ln"> 592 </span>            kycRegistry.isSanctioned(from))
+<span class="ln"> 593 </span>        {
+<span class="ln"> 594 </span>            <span class="kw">revert</span> WalletIsSanctioned(from);
+<span class="ln"> 595 </span>        }
+<span class="ln"> 596 </span>        <span class="kw">super</span>._update(from, to, amount);
+<span class="ln"> 597 </span>    }
+<span class="ln"> 598 </span>
+<span class="ln"> 599 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 600 </span><span class="cm">    //  COMPLIANCE</span>
+<span class="ln"> 601 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 602 </span>
+<span class="ln"> 603 </span>    <span class="kw">function</span> flagCompliance(<span class="ty">address</span> wallet, <span class="ty">uint256</span> amount, <span class="ty">string</span> <span class="kw">calldata</span> flag)
+<span class="ln"> 604 </span>        <span class="kw">external</span>
+<span class="ln"> 605 </span>        <span class="kw">onlyRole</span>(COMPLIANCE_ROLE)
+<span class="ln"> 606 </span>    {
+<span class="ln"> 607 </span>        <span class="kw">emit</span> ComplianceAlert(wallet, amount, flag);
+<span class="ln"> 608 </span>    }
+<span class="ln"> 609 </span>
+<span class="ln"> 610 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 611 </span><span class="cm">    //  GOVERNANCE — PERMANENT VETO (no sunset)</span>
+<span class="ln"> 612 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 613 </span>
+<span class="ln"> 614 </span><span class="cm">    /**</span>
+<span class="ln"> 615 </span><span class="cm">     * @notice Submit a passed DAO vote for on-chain execution.</span>
+<span class="ln"> 616 </span><span class="cm">     *         CBK-controlled params are hard-blocked here.</span>
+<span class="ln"> 617 </span><span class="cm">     */</span>
+<span class="ln"> 618 </span>    <span class="kw">function</span> submitProposal(
+<span class="ln"> 619 </span>        <span class="ty">bytes32</span>       id,
+<span class="ln"> 620 </span>        <span class="ty">string</span> <span class="kw">calldata</span> paramName,
+<span class="ln"> 621 </span>        <span class="ty">uint256</span>         newValue,
+<span class="ln"> 622 </span>        <span class="ty">uint256</span>         voteCount
+<span class="ln"> 623 </span>    )
+<span class="ln"> 624 </span>        <span class="kw">external</span>
+<span class="ln"> 625 </span>        <span class="kw">onlyRole</span>(DAO_EXECUTOR_ROLE)
+<span class="ln"> 626 </span>    {
+<span class="ln"> 627 </span>        <span class="kw">if</span> (proposals[id].executed) <span class="kw">revert</span> ProposalAlreadyFinal(id);
+<span class="ln"> 628 </span>        <span class="kw">if</span> (proposals[id].vetoed &amp;&amp; !proposals[id].overrideApproved)
+<span class="ln"> 629 </span>            <span class="kw">revert</span> ProposalAlreadyFinal(id);
+<span class="ln"> 630 </span>
+<span class="ln"> 631 </span><span class="cm">        // Hard-block CBK-controlled params — governance CAN NEVER touch these</span>
+<span class="ln"> 632 </span>        <span class="ty">bytes32</span> k = keccak256(<span class="ty">bytes</span>(paramName));
+<span class="ln"> 633 </span>        <span class="kw">if</span> (k == keccak256(<span class="st">&quot;kycThreshold&quot;</span>)   ||
+<span class="ln"> 634 </span>            k == keccak256(<span class="st">&quot;complianceRole&quot;</span>) ||
+<span class="ln"> 635 </span>            k == keccak256(<span class="st">&quot;cbkOverride&quot;</span>)    ||
+<span class="ln"> 636 </span>            k == keccak256(<span class="st">&quot;amlBypass&quot;</span>))
+<span class="ln"> 637 </span>            <span class="kw">revert</span> CBKControlledParam(paramName);
+<span class="ln"> 638 </span>
+<span class="ln"> 639 </span>        <span class="ty">uint256</span> deadline = block.timestamp + VETO_WINDOW;
+<span class="ln"> 640 </span>        proposals[id] = Proposal({
+<span class="ln"> 641 </span>            paramName:        paramName,
+<span class="ln"> 642 </span>            newValue:         newValue,
+<span class="ln"> 643 </span>            submittedAt:      block.timestamp,
+<span class="ln"> 644 </span>            voteCount:        voteCount,
+<span class="ln"> 645 </span>            executed:         <span class="kw">false</span>,
+<span class="ln"> 646 </span>            vetoed:           <span class="kw">false</span>,
+<span class="ln"> 647 </span>            overrideApproved: <span class="kw">false</span>
+<span class="ln"> 648 </span>        });
+<span class="ln"> 649 </span>        vetoDeadlines[id] = deadline;
+<span class="ln"> 650 </span>        <span class="kw">emit</span> ProposalSubmitted(id, paramName, newValue, deadline);
+<span class="ln"> 651 </span>    }
+<span class="ln"> 652 </span>
+<span class="ln"> 653 </span><span class="cm">    /// @notice Permanent veto — no sunset.</span>
+<span class="ln"> 654 </span>    <span class="kw">function</span> exerciseVeto(<span class="ty">bytes32</span> id) <span class="kw">external</span> <span class="kw">onlyRole</span>(VETO_ROLE) {
+<span class="ln"> 655 </span>        Proposal <span class="kw">storage</span> p = proposals[id];
+<span class="ln"> 656 </span>        <span class="kw">if</span> (p.executed)         <span class="kw">revert</span> AlreadyExecuted(id);
+<span class="ln"> 657 </span>        <span class="kw">if</span> (p.vetoed)           <span class="kw">revert</span> AlreadyVetoed(id);
+<span class="ln"> 658 </span>        <span class="kw">if</span> (p.overrideApproved) <span class="kw">revert</span> AlreadyVetoed(id);
+<span class="ln"> 659 </span>        <span class="kw">if</span> (block.timestamp &gt; vetoDeadlines[id]) <span class="kw">revert</span> VetoWindowClosed(id);
+<span class="ln"> 660 </span>        p.vetoed = <span class="kw">true</span>;
+<span class="ln"> 661 </span>        <span class="kw">emit</span> VetoExercised(id, msg.sender);
+<span class="ln"> 662 </span>    }
+<span class="ln"> 663 </span>
+<span class="ln"> 664 </span>    <span class="kw">function</span> submitVetoOverride(<span class="ty">bytes32</span> id, <span class="ty">uint256</span> overrideVotes)
+<span class="ln"> 665 </span>        <span class="kw">external</span>
+<span class="ln"> 666 </span>        <span class="kw">onlyRole</span>(DAO_EXECUTOR_ROLE)
+<span class="ln"> 667 </span>    {
+<span class="ln"> 668 </span>        Proposal <span class="kw">storage</span> p = proposals[id];
+<span class="ln"> 669 </span>        <span class="kw">if</span> (!p.vetoed)   <span class="kw">revert</span> NotVetoed(id);
+<span class="ln"> 670 </span>        <span class="kw">if</span> (p.executed)  <span class="kw">revert</span> AlreadyExecuted(id);
+<span class="ln"> 671 </span>        <span class="kw">if</span> (overrideVotes &lt; vetoOverrideQuorum)
+<span class="ln"> 672 </span>            <span class="kw">revert</span> InsufficientVotes(overrideVotes, vetoOverrideQuorum);
+<span class="ln"> 673 </span>        p.vetoed           = <span class="kw">false</span>;
+<span class="ln"> 674 </span>        p.overrideApproved = <span class="kw">true</span>;
+<span class="ln"> 675 </span>        <span class="kw">emit</span> VetoOverridden(id, overrideVotes);
+<span class="ln"> 676 </span>    }
+<span class="ln"> 677 </span>
+<span class="ln"> 678 </span>    <span class="kw">function</span> executeProposal(<span class="ty">bytes32</span> id) <span class="kw">external</span> <span class="kw">onlyRole</span>(DAO_EXECUTOR_ROLE) <span class="kw">whenNotPaused</span> {
+<span class="ln"> 679 </span>        Proposal <span class="kw">storage</span> p = proposals[id];
+<span class="ln"> 680 </span>        <span class="kw">if</span> (p.executed) <span class="kw">revert</span> AlreadyExecuted(id);
+<span class="ln"> 681 </span>        <span class="kw">if</span> (p.vetoed)   <span class="kw">revert</span> ProposalIsVetoed(id);
+<span class="ln"> 682 </span>        <span class="kw">if</span> (!p.overrideApproved &amp;&amp; block.timestamp &lt;= vetoDeadlines[id])
+<span class="ln"> 683 </span>            <span class="kw">revert</span> VetoWindowStillOpen(vetoDeadlines[id]);
+<span class="ln"> 684 </span>        p.executed = <span class="kw">true</span>;
+<span class="ln"> 685 </span>        _applyParam(p.paramName, p.newValue);
+<span class="ln"> 686 </span>        <span class="kw">emit</span> ProposalExecuted(id, p.paramName, p.newValue);
+<span class="ln"> 687 </span>    }
+<span class="ln"> 688 </span>
+<span class="ln"> 689 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 690 </span><span class="cm">    //  ADMIN CONFIGURATION</span>
+<span class="ln"> 691 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 692 </span>
+<span class="ln"> 693 </span>    <span class="kw">function</span> setKycRegistry(<span class="ty">address</span> reg) <span class="kw">external</span> <span class="kw">onlyRole</span>(DEFAULT_ADMIN_ROLE) {
+<span class="ln"> 694 </span>        <span class="kw">if</span> (reg == <span class="ty">address</span>(<span class="nu">0</span>)) <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 695 </span>        kycRegistry = IKycRegistry(reg);
+<span class="ln"> 696 </span>    }
+<span class="ln"> 697 </span>
+<span class="ln"> 698 </span>    <span class="kw">function</span> setReserveVault(<span class="ty">address</span> _vault) <span class="kw">external</span> <span class="kw">onlyRole</span>(DEFAULT_ADMIN_ROLE) {
+<span class="ln"> 699 </span>        <span class="kw">if</span> (_vault == <span class="ty">address</span>(<span class="nu">0</span>)) <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 700 </span>        reserveVault = IKcyReserveVault(_vault);
+<span class="ln"> 701 </span>        <span class="kw">emit</span> ReserveVaultSet(_vault);
+<span class="ln"> 702 </span>    }
+<span class="ln"> 703 </span>
+<span class="ln"> 704 </span>    <span class="kw">function</span> setWallets(<span class="ty">address</span> _reserve, <span class="ty">address</span> _ops, <span class="ty">address</span> _buyback)
+<span class="ln"> 705 </span>        <span class="kw">external</span>
+<span class="ln"> 706 </span>        <span class="kw">onlyRole</span>(DEFAULT_ADMIN_ROLE)
+<span class="ln"> 707 </span>    {
+<span class="ln"> 708 </span>        <span class="kw">if</span> (_reserve == <span class="ty">address</span>(<span class="nu">0</span>) || _ops == <span class="ty">address</span>(<span class="nu">0</span>) || _buyback == <span class="ty">address</span>(<span class="nu">0</span>))
+<span class="ln"> 709 </span>            <span class="kw">revert</span> ZeroAddress();
+<span class="ln"> 710 </span>        <span class="kw">if</span> (_reserve == _ops || _reserve == _buyback || _ops == _buyback)
+<span class="ln"> 711 </span>            <span class="kw">revert</span> WalletsMustBeDistinct();
+<span class="ln"> 712 </span>        reserveWallet    = _reserve;
+<span class="ln"> 713 </span>        opsWallet        = _ops;
+<span class="ln"> 714 </span>        kicBuybackWallet = _buyback;
+<span class="ln"> 715 </span>    }
+<span class="ln"> 716 </span>
+<span class="ln"> 717 </span>    <span class="kw">function</span> setVetoOverrideQuorum(<span class="ty">uint256</span> q) <span class="kw">external</span> <span class="kw">onlyRole</span>(DEFAULT_ADMIN_ROLE) {
+<span class="ln"> 718 </span>        vetoOverrideQuorum = q;
+<span class="ln"> 719 </span>    }
+<span class="ln"> 720 </span>
+<span class="ln"> 721 </span>    <span class="kw">function</span> pause()   <span class="kw">external</span> <span class="kw">onlyRole</span>(PAUSER_ROLE) { _pause(); }
+<span class="ln"> 722 </span>    <span class="kw">function</span> unpause() <span class="kw">external</span> <span class="kw">onlyRole</span>(PAUSER_ROLE) { _unpause(); }
+<span class="ln"> 723 </span>
+<span class="ln"> 724 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 725 </span><span class="cm">    //  VIEW HELPERS</span>
+<span class="ln"> 726 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 727 </span>
+<span class="ln"> 728 </span>    <span class="kw">function</span> previewMintFee(<span class="ty">uint256</span> gross) <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (<span class="ty">uint256</span> fee, <span class="ty">uint256</span> net) {
+<span class="ln"> 729 </span>        <span class="kw">if</span> (!mintFeeEnabled) <span class="kw">return</span> (<span class="nu">0</span>, gross);
+<span class="ln"> 730 </span>        fee = (gross * MINT_FEE_BPS) / BPS_DENOM;
+<span class="ln"> 731 </span>        net = gross - fee;
+<span class="ln"> 732 </span>    }
+<span class="ln"> 733 </span>
+<span class="ln"> 734 </span>    <span class="kw">function</span> previewTransferFee(<span class="ty">uint256</span> amount) <span class="kw">external</span> <span class="kw">pure</span> <span class="kw">returns</span> (<span class="ty">uint256</span>, <span class="ty">uint256</span>) {
+<span class="ln"> 735 </span>        <span class="kw">return</span> (<span class="nu">0</span>, amount); // transfers are free
+<span class="ln"> 736 </span>    }
+<span class="ln"> 737 </span>
+<span class="ln"> 738 </span>    <span class="kw">function</span> isTxProcessed(<span class="ty">string</span> <span class="kw">calldata</span> txId) <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (<span class="ty">bool</span>) {
+<span class="ln"> 739 </span>        <span class="kw">return</span> processedTxIds[txId];
+<span class="ln"> 740 </span>    }
+<span class="ln"> 741 </span>
+<span class="ln"> 742 </span>    <span class="kw">function</span> getMintRequest(<span class="ty">bytes32</span> id) <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (MintRequest <span class="kw">memory</span>) {
+<span class="ln"> 743 </span>        <span class="kw">return</span> mintRequests[id];
+<span class="ln"> 744 </span>    }
+<span class="ln"> 745 </span>
+<span class="ln"> 746 </span>    <span class="kw">function</span> getRedeemRequest(<span class="ty">bytes32</span> id) <span class="kw">external</span> <span class="kw">view</span> <span class="kw">returns</span> (RedeemRequest <span class="kw">memory</span>) {
+<span class="ln"> 747 </span>        <span class="kw">return</span> redeemRequests[id];
+<span class="ln"> 748 </span>    }
+<span class="ln"> 749 </span>
+<span class="ln"> 750 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 751 </span><span class="cm">    //  INTERNAL</span>
+<span class="ln"> 752 </span><span class="cm">    // ─────────────────────────────────────────────</span>
+<span class="ln"> 753 </span>
+<span class="ln"> 754 </span>    <span class="kw">function</span> _executeMint(<span class="ty">bytes32</span> requestId) <span class="kw">internal</span> {
+<span class="ln"> 755 </span>        MintRequest <span class="kw">storage</span> req = mintRequests[requestId];
+<span class="ln"> 756 </span>
+<span class="ln"> 757 </span>        <span class="kw">if</span> (req.status == MintStatus.EXECUTED) <span class="kw">revert</span> AlreadyExecuted(requestId);
+<span class="ln"> 758 </span>
+<span class="ln"> 759 </span><span class="cm">        // Guard: large mints must have multisig</span>
+<span class="ln"> 760 </span>        <span class="kw">if</span> (req.grossKcyAmount &gt;= AUTO_MINT_THRESHOLD_KCY &amp;&amp;
+<span class="ln"> 761 </span>            req.approvalCount &lt; MULTISIG_THRESHOLD) {
+<span class="ln"> 762 </span>            <span class="kw">revert</span> InsufficientApprovals(req.approvalCount, MULTISIG_THRESHOLD);
+<span class="ln"> 763 </span>        }
+<span class="ln"> 764 </span>
+<span class="ln"> 765 </span><span class="cm">        // Optional: check reserve vault has sufficient KES backing</span>
+<span class="ln"> 766 </span>        <span class="kw">if</span> (<span class="ty">address</span>(reserveVault) != <span class="ty">address</span>(<span class="nu">0</span>) &amp;&amp; !reserveVault.isReserveSufficient()) {
+<span class="ln"> 767 </span>            <span class="kw">revert</span> ReserveInsufficient();
+<span class="ln"> 768 </span>        }
+<span class="ln"> 769 </span>
+<span class="ln"> 770 </span>        req.status = MintStatus.EXECUTED;
+<span class="ln"> 771 </span>
+<span class="ln"> 772 </span>        <span class="ty">uint256</span> gross   = req.grossKcyAmount;
+<span class="ln"> 773 </span>        <span class="ty">uint256</span> mintFee = mintFeeEnabled ? (gross * MINT_FEE_BPS) / BPS_DENOM : <span class="nu">0</span>;
+<span class="ln"> 774 </span>        <span class="ty">uint256</span> net     = gross - mintFee;
+<span class="ln"> 775 </span>
+<span class="ln"> 776 </span><span class="cm">        // Distribute mint fee</span>
+<span class="ln"> 777 </span>        <span class="kw">if</span> (mintFee &gt; <span class="nu">0</span>) {
+<span class="ln"> 778 </span>            <span class="ty">uint256</span> feeRes     = (mintFee * RESERVE_SHARE_BPS) / BPS_DENOM;
+<span class="ln"> 779 </span>            <span class="ty">uint256</span> feeOps     = (mintFee * OPS_SHARE_BPS)     / BPS_DENOM;
+<span class="ln"> 780 </span>            <span class="ty">uint256</span> feeBuyback = mintFee - feeRes - feeOps;
+<span class="ln"> 781 </span>
+<span class="ln"> 782 </span>            <span class="kw">if</span> (feeRes     &gt; <span class="nu">0</span>) _mint(reserveWallet,    feeRes);
+<span class="ln"> 783 </span>            <span class="kw">if</span> (feeOps     &gt; <span class="nu">0</span>) _mint(opsWallet,         feeOps);
+<span class="ln"> 784 </span>            <span class="kw">if</span> (feeBuyback &gt; <span class="nu">0</span>) _mint(kicBuybackWallet,  feeBuyback);
+<span class="ln"> 785 </span>
+<span class="ln"> 786 </span>            <span class="kw">emit</span> MintFeeCharged(requestId, mintFee, feeRes, feeOps, feeBuyback);
+<span class="ln"> 787 </span>        }
+<span class="ln"> 788 </span>
+<span class="ln"> 789 </span><span class="cm">        // Mint net kcy to recipient</span>
+<span class="ln"> 790 </span>        _mint(req.recipient, net);
+<span class="ln"> 791 </span>
+<span class="ln"> 792 </span><span class="cm">        // Record KYC volume</span>
+<span class="ln"> 793 </span>        kycRegistry.recordVolume(req.recipient, req.kesAmountCents);
+<span class="ln"> 794 </span>
+<span class="ln"> 795 </span>        totalMintFeesCollected += mintFee;
+<span class="ln"> 796 </span>        totalKcyMinted         += gross;
+<span class="ln"> 797 </span>
+<span class="ln"> 798 </span><span class="cm">        // FRC filing for large mints</span>
+<span class="ln"> 799 </span>        <span class="kw">if</span> (gross &gt;= FRC_THRESHOLD_KCY &amp;&amp; !req.frcFiled) {
+<span class="ln"> 800 </span>            req.frcFiled = <span class="kw">true</span>;
+<span class="ln"> 801 </span>            <span class="kw">emit</span> FRCReportFiled(requestId, req.recipient, gross);
+<span class="ln"> 802 </span>        }
+<span class="ln"> 803 </span>
+<span class="ln"> 804 </span>        <span class="kw">emit</span> MintExecuted(requestId, req.recipient, gross, net, mintFee);
+<span class="ln"> 805 </span>    }
+<span class="ln"> 806 </span>
+<span class="ln"> 807 </span>    <span class="kw">function</span> _generateRequestId(<span class="ty">address</span> r, <span class="ty">uint256</span> a, <span class="ty">string</span> <span class="kw">memory</span> txId)
+<span class="ln"> 808 </span>        <span class="kw">internal</span> <span class="kw">returns</span> (<span class="ty">bytes32</span>)
+<span class="ln"> 809 </span>    {
+<span class="ln"> 810 </span>        <span class="kw">return</span> keccak256(abi.encodePacked(r, a, txId, _mintNonce++, block.timestamp));
+<span class="ln"> 811 </span>    }
+<span class="ln"> 812 </span>
+<span class="ln"> 813 </span>    <span class="kw">function</span> _applyParam(<span class="ty">string</span> <span class="kw">memory</span> name, <span class="ty">uint256</span> value) <span class="kw">internal</span> {
+<span class="ln"> 814 </span>        <span class="ty">bytes32</span> k = keccak256(<span class="ty">bytes</span>(name));
+<span class="ln"> 815 </span>
+<span class="ln"> 816 </span>        <span class="kw">if</span> (k == keccak256(<span class="st">&quot;mintFeeEnabled&quot;</span>)) {
+<span class="ln"> 817 </span>            mintFeeEnabled = value == <span class="nu">1</span>;
+<span class="ln"> 818 </span>        }
+<span class="ln"> 819 </span>        <span class="kw">else</span> <span class="kw">if</span> (k == keccak256(<span class="st">&quot;redeemTimeoutHours&quot;</span>)) {
+<span class="ln"> 820 </span>            <span class="kw">if</span> (value &lt; <span class="nu">6</span> || value &gt; <span class="nu">168</span>)
+<span class="ln"> 821 </span>                <span class="kw">revert</span> InvalidTimeout(value, <span class="nu">6</span>, <span class="nu">168</span>);
+<span class="ln"> 822 </span>            redeemTimeoutHours = value;
+<span class="ln"> 823 </span>        }
+<span class="ln"> 824 </span>        <span class="kw">else</span> <span class="kw">if</span> (k == keccak256(<span class="st">&quot;vetoOverrideQuorum&quot;</span>)) {
+<span class="ln"> 825 </span>            vetoOverrideQuorum = value;
+<span class="ln"> 826 </span>        }
+<span class="ln"> 827 </span>        <span class="kw">else</span> {
+<span class="ln"> 828 </span>            <span class="kw">revert</span> UnknownParam(name);
+<span class="ln"> 829 </span>        }
+<span class="ln"> 830 </span>    }
+<span class="ln"> 831 </span>}
+<span class="ln"> 832 </span></pre>
+  </div>
+</div>
+
+<div class="foot">KIFARU PROTOCOL &nbsp;·&nbsp; KCY &nbsp;·&nbsp; BNB CHAIN &nbsp;·&nbsp; POLYGON POS</div>
+<div class="toast" id="toast"></div>
+
+<script>
+function getRaw(){
+  const d=document.createElement('div');
+  d.innerHTML=document.getElementById('code').innerHTML;
+  return d.innerText;
+}
+function copyCode(){
+  navigator.clipboard.writeText(getRaw()).then(()=>showToast('Copied to clipboard'));
+}
+function selectAll(){
+  const pre=document.getElementById('code');
+  const r=document.createRange();
+  r.selectNodeContents(pre);
+  const s=window.getSelection();
+  s.removeAllRanges();s.addRange(r);
+  showToast('Selected — Ctrl+C to copy');
+}
+function showToast(msg){
+  const t=document.getElementById('toast');
+  t.textContent=msg;t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'),2000);
+}
+</script>
+</body>
+</html>
