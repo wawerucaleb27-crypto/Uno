@@ -16,9 +16,21 @@ pragma solidity ^0.8.24;
 //
 // This chain needs NO custom precompile — every contract here (including
 // Bridge, after removing its incidental BLAKE3-hash dependency) runs on
-// stock, unmodified go-ethereum. See l2-jumbopay/README.md for the full
-// architecture writeup, including the honest "app-chain + bridge, not a
-// true rollup" framing.
+// stock, unmodified go-ethereum.
+//
+// NON-CUSTODIAL WALLETS TIED TO SIGN-IN METHOD — how this actually works:
+// WalletFactory.issueIndividualWalletWithSignInMethod records WHICH method
+// (Phone/Google/Email/ExternalWallet) authenticated the user a wallet was
+// issued for, as pure audit metadata. It does NOT derive, hold, or see any
+// key material, and it must not: deriving a private key directly from a
+// phone number or Google ID would be a severe vulnerability (both are
+// low-entropy, guessable identifiers, not real cryptographic secrets). The
+// actual non-custodial guarantee comes from an MPC-TSS embedded-wallet
+// provider (e.g. Particle Network, already integrated in the uploaded
+// Infinity Stack web app) generating a real key through secure multi-party
+// computation AFTER phone/Google authentication — this contract just
+// issues the on-chain wallet for whatever address that provider hands
+// back, and records which method was used for your own records.
 //
 // Deploy order: ValidatorRegistry -> AssetRegistry -> Wallet (implementation)
 // -> MultiSigWallet (implementation) -> WalletFactory(admin, walletImpl,
@@ -31,6 +43,13 @@ pragma solidity ^0.8.24;
 //   walletFactory.issueInstitutionalWallet(
 //     keccak256("cooperative-standard"), [signer1, signer2, signer3],
 //     2 /* threshold */, dailyLimitWei, salt
+//   )
+//
+// Issuing an Individual wallet for a Particle-Network-authenticated user
+// (phone or Google sign-in), tagging which method was used:
+//   walletFactory.issueIndividualWalletWithSignInMethod(
+//     keccak256("individual"), particleGeneratedAddress,
+//     1 /* SignInMethod.Phone, or 2 for Google */, salt
 //   )
 // =============================================================================
 
@@ -779,7 +798,7 @@ contract MultiSigWallet {
 
 
 // =============================================================================
-// Wallet issuance factory (5 templates auto-registered at construction)  (source: contracts/WalletFactory.sol)
+// Wallet issuance factory (5 templates auto-registered at construction; sign-in-method audit metadata)  (source: contracts/WalletFactory.sol)
 // =============================================================================
 
 /// @title WalletFactory
@@ -825,11 +844,36 @@ contract WalletFactory {
         bool active;
     }
 
+    /// @notice Records which sign-in method authenticated the user an
+    ///         Individual wallet was issued for — AUDIT METADATA ONLY.
+    ///         This has zero effect on custody or control: whoever holds
+    ///         the private key behind `owner` controls the wallet,
+    ///         completely independent of what this enum says. In
+    ///         particular, this contract never sees, derives, or stores
+    ///         any key material — `owner` must already be a real address
+    ///         controlled by the user before this is ever called, produced
+    ///         by a proper non-custodial embedded-wallet provider (e.g.
+    ///         Particle Network's MPC-TSS, already integrated in Infinity
+    ///         Stack's web app) that authenticates via phone/Google/email
+    ///         and only THEN hands back an address it has generated
+    ///         through real multi-party computation — never by hashing the
+    ///         phone number or Google ID into a key, which would be
+    ///         trivially guessable and is not something this contract (or
+    ///         any correctly-designed wallet system) should ever do.
+    enum SignInMethod {
+        Unspecified,
+        Phone,
+        Google,
+        Email,
+        ExternalWallet
+    }
+
     struct WalletRecord {
         WalletKind kind;
         bytes32 templateId;
         address creator;
         uint256 createdAt;
+        SignInMethod signInMethod;
     }
 
     address public admin;
@@ -847,7 +891,7 @@ contract WalletFactory {
         uint256 maxDailyLimit
     );
     event TemplateDeactivated(bytes32 indexed templateId);
-    event WalletIssued(address indexed wallet, bytes32 indexed templateId, WalletKind kind, address indexed creator);
+    event WalletIssued(address indexed wallet, bytes32 indexed templateId, WalletKind kind, address indexed creator, SignInMethod signInMethod);
 
     error NotAdmin();
     error TemplateNotFound(bytes32 templateId);
@@ -994,7 +1038,37 @@ contract WalletFactory {
         (bool ok, ) = wallet.call(abi.encodeWithSignature("init(address)", owner));
         require(ok, "WalletFactory: wallet init failed");
 
-        _recordIssuance(wallet, templateId, tmpl.kind, msg.sender);
+        _recordIssuance(wallet, templateId, tmpl.kind, msg.sender, SignInMethod.Unspecified);
+    }
+
+    /// @notice Same as `issueIndividualWallet`, but records which sign-in
+    ///         method authenticated the user this wallet belongs to — pass
+    ///         `owner` = the address a real non-custodial embedded-wallet
+    ///         provider (e.g. Particle Network) generated for that phone/
+    ///         Google/email login. This function does not, and cannot,
+    ///         verify that claim; it only records what the caller (your
+    ///         backend, presumably right after Particle's auth flow
+    ///         succeeds) asserts. The security guarantee that `owner` is
+    ///         actually controlled by the right person comes entirely from
+    ///         your auth provider's flow completing correctly BEFORE this
+    ///         is called — not from anything this contract checks.
+    function issueIndividualWalletWithSignInMethod(
+        bytes32 templateId,
+        address owner,
+        SignInMethod signInMethod,
+        bytes32 salt
+    ) external returns (address wallet) {
+        WalletTemplate storage tmpl = _requireActiveTemplate(templateId);
+        if (tmpl.kind != WalletKind.Individual) revert WrongKindForMethod();
+        if (owner == address(0)) revert ZeroAddressOwner();
+
+        bytes32 derivationSalt = keccak256(abi.encodePacked(salt, owner));
+        wallet = _deploy(tmpl.implementation, derivationSalt);
+
+        (bool ok, ) = wallet.call(abi.encodeWithSignature("init(address)", owner));
+        require(ok, "WalletFactory: wallet init failed");
+
+        _recordIssuance(wallet, templateId, tmpl.kind, msg.sender, signInMethod);
     }
 
     // ─────────────────────── issuance: Business / Bank / Parastatal ───────────────────────
@@ -1039,7 +1113,7 @@ contract WalletFactory {
         );
         require(ok, "WalletFactory: multisig init failed");
 
-        _recordIssuance(wallet, templateId, tmpl.kind, msg.sender);
+        _recordIssuance(wallet, templateId, tmpl.kind, msg.sender, SignInMethod.Unspecified);
     }
 
     // ─────────────────────── views ───────────────────────
@@ -1078,10 +1152,16 @@ contract WalletFactory {
         if (!tmpl.active) revert TemplateInactive(templateId);
     }
 
-    function _recordIssuance(address wallet, bytes32 templateId, WalletKind kind, address creator) private {
-        walletInfo[wallet] = WalletRecord({kind: kind, templateId: templateId, creator: creator, createdAt: block.timestamp});
+    function _recordIssuance(address wallet, bytes32 templateId, WalletKind kind, address creator, SignInMethod signInMethod) private {
+        walletInfo[wallet] = WalletRecord({
+            kind: kind,
+            templateId: templateId,
+            creator: creator,
+            createdAt: block.timestamp,
+            signInMethod: signInMethod
+        });
         allWallets.push(wallet);
-        emit WalletIssued(wallet, templateId, kind, creator);
+        emit WalletIssued(wallet, templateId, kind, creator, signInMethod);
     }
 
     function _deploy(address implementation, bytes32 derivationSalt) private returns (address wallet) {
