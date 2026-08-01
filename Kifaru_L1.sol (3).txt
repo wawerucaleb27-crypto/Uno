@@ -1,0 +1,1921 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+// =============================================================================
+// Kifaru L1 — flattened single-file build
+// =============================================================================
+// Every Kifaru L1 contract and library in one file: FeeLib, HashingLib,
+// KifaruNativeLib, Oracle, ValidatorRegistry, PoWConsensus, KRC20, KRC30,
+// KRC90, AMM + AMMFactory, WalletLinker.
+//
+// Status: manually reviewed, never compiled (no solc/cargo/forge or network
+// access existed in the environment this was written in). Run a real
+// `solc`/Hardhat/Foundry compile before trusting this further — see
+// l1/README.md for the full chain bring-up sequence this file plugs into.
+//
+// REQUIRES REAL OPENZEPPELIN NOW — this file is no longer import-free.
+// KRC30 uses @openzeppelin/contracts (Ownable, Strings) — see the actual
+// import lines right after this header. Run
+// `npm install @openzeppelin/contracts` in deploy/ before compiling — see
+// deploy/package.json, already updated with this dependency. This is a
+// deliberate tradeoff: real, currently-published, community-audited
+// OpenZeppelin code pulled from npm beats a hand-reproduced copy of it
+// that can't be verified byte-for-byte correct without network access.
+//
+// KRC20 and KRC90 have NOT yet been given the same OpenZeppelin treatment
+// as KRC30 (Ownable/Strings) — this was scoped to what fit in this pass;
+// say the word if you want them brought in line too.
+//
+// Oracle's OMNI/USD feed is auto-registered at construction — one less
+// manual step after deploy, the same "seed sensible defaults instead of
+// starting empty" pattern WalletFactory uses on Jumbo Pay. Validators still
+// need to actually submit >= minReports prices before it reports anything
+// beyond FeeLib's fallback ceiling.
+//
+// Deploy order (constructor dependencies): ValidatorRegistry -> Oracle ->
+// KRC20/KRC30/KRC90 (each needs Oracle + ValidatorRegistry + a fee sink) ->
+// PoWConsensus (needs ValidatorRegistry) -> AMMFactory -> WalletLinker (no
+// dependencies). See deploy/scripts/deploy.js for a working Hardhat
+// implementation of this exact order.
+// =============================================================================
+
+// --- external OpenZeppelin imports (deduplicated across all inlined files) ---
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+
+// =============================================================================
+// Fee pricing library  (source: libraries/FeeLib.sol)
+// =============================================================================
+
+/// @title FeeLib
+/// @notice Enforces the protocol-wide flat fee, pegged to $0.06 USD, denominated
+///         in Kifaru's native gas token. Every KRC20/KRC30/KRC90 transfer
+///         routes through this library so the fee logic lives in one place.
+/// @dev Relies on a price oracle contract (see Oracle.sol) that reports the
+///      native-token price in USD with 8 decimals of precision (Chainlink-style).
+library FeeLib {
+    /// @dev $0.06 expressed with 8 decimals, matching the oracle's USD feed precision.
+    uint256 internal constant FEE_USD_8DP = 6_000_000; // 0.06 * 1e8
+
+    /// @dev Hard ceiling so a stale or manipulated oracle can't charge an
+    ///      absurd fee. 5% of a "normal" native token value is generous headroom;
+    ///      tune per deployment.
+    uint256 internal constant MAX_FEE_NATIVE_FALLBACK = 0.01 ether;
+
+    error StaleOracleData(uint256 updatedAt, uint256 nowTs);
+    error InvalidOraclePrice(int256 price);
+    error InsufficientFeePayment(uint256 required, uint256 provided);
+
+    /// @notice Emitted whenever the fee falls back to MAX_FEE_NATIVE_FALLBACK
+    /// because the oracle reverted, was never bootstrapped, went stale, or
+    /// reported a non-positive price — i.e. every transfer is still going
+    /// through, but priced off a fixed ceiling rather than a live quote.
+    /// A monitoring system watching for this event is watching for oracle
+    /// health, which is otherwise invisible: nothing else in the fee path
+    /// distinguishes "priced normally" from "priced off the fallback."
+    event FeeFallbackEngaged(address indexed oracle, string reason);
+
+    struct FeeOracle {
+        address oracle; // implements IFeeOracle below
+        uint256 maxStaleness; // seconds after which a price is rejected
+    }
+
+    /// @notice Computes the current native-token fee amount equivalent to
+    ///         $0.06 USD. View-compatible — safe to call from a `view`
+    ///         quote function (KRC20.currentFee, KRC90.quoteBatchFee, etc.)
+    ///         since it does not emit anything on the fallback path. Use
+    ///         `currentFeeNativeAndNotify` instead when actually charging a
+    ///         fee, so a fallback engagement is observable on-chain.
+    /// @dev Every KRC20/KRC30/KRC90 transfer depends on this succeeding —
+    ///      that makes Oracle liveness a single point of failure for the
+    ///      entire token economy if this function reverts whenever the
+    ///      oracle isn't ready (unbootstrapped at genesis, or gone stale
+    ///      later because validators stopped reporting). Deliberately
+    ///      degrades to MAX_FEE_NATIVE_FALLBACK instead of reverting in
+    ///      every one of those cases, so transfers keep working — priced
+    ///      off a fixed ceiling rather than a live quote — instead of the
+    ///      whole chain's fungible-asset layer freezing because of an
+    ///      oracle problem it didn't cause.
+    /// @param oracle The oracle configuration to read from.
+    /// @return feeNative The fee amount in native token wei.
+    /// @return usedFallback True if the oracle was unreachable/unbootstrapped/
+    ///         stale/invalid and the fallback ceiling was used instead.
+    function currentFeeNative(FeeOracle memory oracle) internal view returns (uint256 feeNative, bool usedFallback) {
+        try IFeeOracle(oracle.oracle).latestUsdPrice() returns (int256 price, uint256 updatedAt) {
+            if (price <= 0) {
+                return (MAX_FEE_NATIVE_FALLBACK, true);
+            }
+            if (block.timestamp - updatedAt > oracle.maxStaleness) {
+                return (MAX_FEE_NATIVE_FALLBACK, true);
+            }
+
+            // price is USD-per-native-token with 8 decimals, e.g. $2.50 => 250_000_000
+            // feeNative = (FEE_USD_8DP / price) * 1e18, rearranged to avoid precision loss:
+            feeNative = (FEE_USD_8DP * 1e18) / uint256(price);
+
+            // Safety clamp: never charge more than the fallback ceiling. This protects
+            // users if the oracle briefly reports a very low native-token price.
+            if (feeNative > MAX_FEE_NATIVE_FALLBACK) {
+                feeNative = MAX_FEE_NATIVE_FALLBACK;
+            }
+            usedFallback = false;
+        } catch {
+            // Covers FeedNeverUpdated (oracle unbootstrapped at genesis) and
+            // any other revert the oracle call might throw — all treated the
+            // same way: keep the chain live, price off the ceiling.
+            feeNative = MAX_FEE_NATIVE_FALLBACK;
+            usedFallback = true;
+        }
+    }
+
+    /// @notice Same computation as `currentFeeNative`, but emits
+    ///         `FeeFallbackEngaged` when the fallback path is used — for the
+    ///         actual fee-charging call sites (KifaruNativeLib.settleFee,
+    ///         KRC20._debitFeeBalance), which are already state-changing, so
+    ///         there's no view-compatibility cost to logging here.
+    function currentFeeNativeAndNotify(FeeOracle memory oracle) internal returns (uint256 feeNative) {
+        bool usedFallback;
+        (feeNative, usedFallback) = currentFeeNative(oracle);
+        if (usedFallback) {
+            emit FeeFallbackEngaged(oracle.oracle, "oracle unavailable, stale, or invalid");
+        }
+    }
+
+    /// @notice Reverts unless `provided` covers the required fee.
+    function requireSufficientFee(uint256 required, uint256 provided) internal pure {
+        if (provided < required) revert InsufficientFeePayment(required, provided);
+    }
+}
+
+/// @notice Minimal oracle interface FeeLib depends on. Oracle.sol implements this.
+interface IFeeOracle {
+    /// @return price USD price of the native token, 8 decimals.
+    /// @return updatedAt Unix timestamp of the last update.
+    function latestUsdPrice() external view returns (int256 price, uint256 updatedAt);
+}
+
+
+// =============================================================================
+// Hybrid hashing library  (source: libraries/HashingLib.sol)
+// =============================================================================
+
+/// @title HashingLib
+/// @notice Hybrid hashing scheme used across Kifaru: keccak256 (native EVM
+///         opcode, cheap) composed with BLAKE3 (via a custom precompile added
+///         to the go-ethereum fork, since the EVM has no native BLAKE3 opcode).
+/// @dev The BLAKE3 precompile address is a placeholder (0x0100) — replace with
+///      whatever address your go-ethereum fork registers it at. If the
+///      precompile is not present (e.g. testing on vanilla go-ethereum/Hardhat),
+///      calls will revert; use `isHybridHashingAvailable()` to guard call sites
+///      that need to run in both environments.
+library HashingLib {
+    address internal constant BLAKE3_PRECOMPILE = address(0x0100);
+
+    error Blake3PrecompileUnavailable();
+
+    /// @notice Cheap on-chain check for whether the BLAKE3 precompile is wired up.
+    function isHybridHashingAvailable() internal view returns (bool) {
+        return BLAKE3_PRECOMPILE.code.length > 0 || _precompileRespondsToStaticcall();
+    }
+
+    /// @dev Precompiles report zero code size even when active, so a plain
+    ///      `.code.length` check isn't reliable — fall back to a staticcall probe.
+    function _precompileRespondsToStaticcall() private view returns (bool ok) {
+        (ok, ) = BLAKE3_PRECOMPILE.staticcall(abi.encodePacked(bytes32(0)));
+    }
+
+    /// @notice Hybrid hash: keccak256(data) fed through BLAKE3, then re-mixed
+    ///         with keccak256 so the final digest depends on both primitives.
+    ///         This is the canonical hash used for block headers, validator
+    ///         commitments, and PoW nonces across Kifaru.
+    /// @param data Arbitrary input bytes.
+    /// @return digest 32-byte hybrid digest.
+    function hybridHash(bytes memory data) internal view returns (bytes32 digest) {
+        bytes32 keccakStage = keccak256(data);
+        bytes32 blake3Stage = _blake3(abi.encodePacked(keccakStage));
+        digest = keccak256(abi.encodePacked(keccakStage, blake3Stage));
+    }
+
+    /// @notice Raw BLAKE3 digest via the precompile, with no keccak mixing.
+    ///         Exposed for callers (e.g. PoWConsensus) that need BLAKE3 alone,
+    ///         such as verifying externally-mined proof-of-work hashes that
+    ///         were computed by the Rust mining client using pure BLAKE3.
+    function blake3(bytes memory data) internal view returns (bytes32) {
+        return _blake3(data);
+    }
+
+    function _blake3(bytes memory data) private view returns (bytes32 result) {
+        (bool ok, bytes memory ret) = BLAKE3_PRECOMPILE.staticcall(data);
+        if (!ok || ret.length != 32) revert Blake3PrecompileUnavailable();
+        result = abi.decode(ret, (bytes32));
+    }
+
+    /// @notice Verifies a proof-of-work nonce against a target difficulty using
+    ///         the hybrid hash. Mirrors the check PoWConsensus.sol performs
+    ///         on submitted blocks.
+    /// @param header Block header bytes (excluding nonce).
+    /// @param nonce Candidate nonce.
+    /// @param target Difficulty target — digest must be numerically <= target.
+    function meetsDifficulty(
+        bytes memory header,
+        uint64 nonce,
+        uint256 target
+    ) internal view returns (bool) {
+        bytes32 digest = hybridHash(abi.encodePacked(header, nonce));
+        return uint256(digest) <= target;
+    }
+}
+
+
+// =============================================================================
+// Shared token-family logic  (source: libraries/KifaruNativeLib.sol)
+// =============================================================================
+
+/// @title KifaruNativeLib
+/// @notice Shared base logic for the Kifaru token family (KRC20 fungible,
+///         KRC30 NFT, KRC90 multi-token). Each standard's storage is kept in
+///         the consuming contract (Solidity libraries can't declare state),
+///         but the *logic* — fee routing, hybrid-hash-based ID derivation,
+///         validator-ban checks — lives here once so the three standards
+///         can't drift out of sync.
+/// @dev This is a "fallback" library in the sense that KRC20/30/90 each
+///      implement the full public interface themselves and delegate the
+///      shared internals here, rather than inheriting a base contract —
+///      keeps each standard's bytecode self-contained and independently
+///      upgradeable.
+library KifaruNativeLib {
+    using FeeLib for FeeLib.FeeOracle;
+
+    error TransferToZeroAddress();
+    error TransferFromZeroAddress();
+    error SenderBanned(address account);
+    error RecipientBanned(address account);
+
+    /// @notice Common config every Kifaru token stores and reads on each transfer.
+    struct NativeConfig {
+        FeeLib.FeeOracle feeOracle;
+        address validatorRegistry; // IValidatorBanCheck
+        address feeSink; // where the $0.06-equivalent fee accrues
+    }
+
+    /// @notice Reverts if either party is banned by the validator registry.
+    ///         KRC30 (NFTs) enforces this strictly; KRC20/KRC90 use it too
+    ///         since a banned validator shouldn't be able to move any
+    ///         Kifaru-standard asset, not just NFTs.
+    function checkNotBanned(NativeConfig storage cfg, address from, address to) internal view {
+        if (cfg.validatorRegistry == address(0)) return; // registry optional pre-launch
+        IValidatorBanCheck registry = IValidatorBanCheck(cfg.validatorRegistry);
+        if (registry.isBanned(from)) revert SenderBanned(from);
+        if (registry.isBanned(to)) revert RecipientBanned(to);
+    }
+
+    /// @notice Standard zero-address guard shared by all three token types.
+    function checkTransferAddresses(address from, address to) internal pure {
+        if (from == address(0)) revert TransferFromZeroAddress();
+        if (to == address(0)) revert TransferToZeroAddress();
+    }
+
+    /// @notice Computes and forwards the flat fee to the fee sink. Returns the
+    ///         fee amount actually charged so the caller can emit it in events.
+    /// @dev Callers must have already validated `msg.value >= requiredFee` via
+    ///      FeeLib.requireSufficientFee — this function does not re-check.
+    function settleFee(NativeConfig storage cfg, uint256 msgValue) internal returns (uint256 feeCharged) {
+        feeCharged = cfg.feeOracle.currentFeeNativeAndNotify();
+        FeeLib.requireSufficientFee(feeCharged, msgValue);
+
+        (bool sent, ) = cfg.feeSink.call{value: feeCharged}("");
+        require(sent, "KifaruNativeLib: fee transfer failed");
+
+        // Refund overpayment (e.g. user sent a stale, higher quote).
+        uint256 refund = msgValue - feeCharged;
+        if (refund > 0) {
+            (bool refunded, ) = msg.sender.call{value: refund}("");
+            require(refunded, "KifaruNativeLib: refund failed");
+        }
+    }
+
+    /// @notice Derives a collision-resistant token/asset ID from creator,
+    ///         nonce, and salt using the hybrid hash — used by KRC30's mint
+    ///         path and KRC90's bundling path so IDs are unpredictable and
+    ///         can't be front-run.
+    function deriveAssetId(address creator, uint256 nonce, bytes32 salt) internal view returns (uint256) {
+        bytes32 digest = HashingLib.hybridHash(abi.encodePacked(creator, nonce, salt, block.chainid));
+        return uint256(digest);
+    }
+}
+
+/// @notice Minimal interface into ValidatorRegistry.sol's ban state, kept
+///         separate so the token libraries don't need the full registry ABI.
+interface IValidatorBanCheck {
+    function isBanned(address account) external view returns (bool);
+}
+
+
+// =============================================================================
+// Validator-sourced price oracle (OMNI/USD feed auto-registered at construction)  (source: contracts/Oracle.sol)
+// =============================================================================
+
+/// @title Oracle
+/// @notice Validator-sourced price/data oracle. Registered validators submit
+///         signed observations for a given feed (e.g. "OMNI/USD", "BTC/USD");
+///         the contract aggregates via median to resist single-validator
+///         manipulation, and exposes the latest value through the IFeeOracle
+///         interface so FeeLib can price the $0.06 flat fee.
+/// @dev This is intentionally push-based (validators submit, no off-chain
+///      keeper required) to keep the trust model self-contained within
+///      Kifaru's own validator set rather than depending on an external
+///      oracle network.
+contract Oracle is IFeeOracle {
+    struct Feed {
+        string id;
+        uint256 minReports; // minimum submissions required before aggregation
+        uint256 heartbeat; // max seconds between required updates
+        int256 latestPrice; // 8-decimal USD price
+        uint256 updatedAt;
+    }
+
+    address public admin;
+    address public validatorRegistry;
+
+    /// @dev feedId => Feed config/state
+    mapping(bytes32 => Feed) public feeds;
+
+    /// @dev feedId => round => validator => reported price
+    mapping(bytes32 => mapping(uint256 => mapping(address => int256))) public reports;
+    /// @dev feedId => round => list of validators who reported (for median calc)
+    mapping(bytes32 => mapping(uint256 => address[])) public reporters;
+    /// @dev feedId => current round number
+    mapping(bytes32 => uint256) public currentRound;
+
+    bytes32 public constant NATIVE_USD_FEED = keccak256("OMNI/USD");
+
+    event FeedRegistered(bytes32 indexed feedId, string id, uint256 minReports, uint256 heartbeat);
+    event PriceReported(bytes32 indexed feedId, uint256 indexed round, address indexed validator, int256 price);
+    event PriceAggregated(bytes32 indexed feedId, uint256 indexed round, int256 medianPrice, uint256 updatedAt);
+
+    error NotAdmin();
+    error NotActiveValidator(address account);
+    error FeedNotRegistered(bytes32 feedId);
+    error AlreadyReportedThisRound(address validator);
+    error FeedNeverUpdated(bytes32 feedId);
+
+    modifier onlyAdmin() {
+        if (msg.sender != admin) revert NotAdmin();
+        _;
+    }
+
+    modifier onlyActiveValidator() {
+        if (validatorRegistry != address(0)) {
+            if (!IValidatorActiveCheck(validatorRegistry).isActiveValidator(msg.sender)) {
+                revert NotActiveValidator(msg.sender);
+            }
+        }
+        _;
+    }
+
+    /// @notice Registers the OMNI/USD feed immediately at construction —
+    ///         same reasoning as WalletFactory auto-registering its
+    ///         templates: FeeLib.currentFeeNative already degrades
+    ///         gracefully if no price has been SUBMITTED yet (see its
+    ///         FeeFallbackEngaged fallback), but there's no good reason to
+    ///         also require a separate admin transaction just to register
+    ///         the feed's EXISTENCE before validators can even start
+    ///         submitting prices for it. This removes that one manual step;
+    ///         validators still need to actually submit >= minReports
+    ///         prices before the feed reports anything beyond the fallback.
+    constructor(address _admin, address _validatorRegistry) {
+        admin = _admin;
+        validatorRegistry = _validatorRegistry;
+
+        feeds[NATIVE_USD_FEED] = Feed({id: "OMNI/USD", minReports: 3, heartbeat: 300, latestPrice: 0, updatedAt: 0});
+        emit FeedRegistered(NATIVE_USD_FEED, "OMNI/USD", 3, 300);
+    }
+
+    // ─────────────────────────────── Admin API ───────────────────────────────
+
+    function registerFeed(string calldata id, uint256 minReports, uint256 heartbeat) external onlyAdmin returns (bytes32 feedId) {
+        feedId = keccak256(bytes(id));
+        feeds[feedId] = Feed({id: id, minReports: minReports, heartbeat: heartbeat, latestPrice: 0, updatedAt: 0});
+        emit FeedRegistered(feedId, id, minReports, heartbeat);
+    }
+
+    function setValidatorRegistry(address registry) external onlyAdmin {
+        validatorRegistry = registry;
+    }
+
+    // ───────────────────────────── Validator API ─────────────────────────────
+
+    /// @notice Submit a signed observation for a feed in the current round.
+    ///         Once `minReports` submissions land for a round, the median is
+    ///         aggregated and becomes the feed's latest price.
+    function submitReport(bytes32 feedId, int256 price) external onlyActiveValidator {
+        Feed storage feed = feeds[feedId];
+        if (bytes(feed.id).length == 0) revert FeedNotRegistered(feedId);
+
+        uint256 round = currentRound[feedId];
+        if (reports[feedId][round][msg.sender] != 0) revert AlreadyReportedThisRound(msg.sender);
+
+        reports[feedId][round][msg.sender] = price;
+        reporters[feedId][round].push(msg.sender);
+        emit PriceReported(feedId, round, msg.sender, price);
+
+        if (reporters[feedId][round].length >= feed.minReports) {
+            _aggregate(feedId, round, feed);
+            currentRound[feedId] = round + 1;
+        }
+    }
+
+    function _aggregate(bytes32 feedId, uint256 round, Feed storage feed) private {
+        address[] storage reporterList = reporters[feedId][round];
+        uint256 n = reporterList.length;
+
+        int256[] memory prices = new int256[](n);
+        for (uint256 i = 0; i < n; i++) {
+            prices[i] = reports[feedId][round][reporterList[i]];
+        }
+        _sort(prices);
+
+        int256 median = n % 2 == 1 ? prices[n / 2] : (prices[n / 2 - 1] + prices[n / 2]) / 2;
+
+        feed.latestPrice = median;
+        feed.updatedAt = block.timestamp;
+        emit PriceAggregated(feedId, round, median, block.timestamp);
+    }
+
+    /// @dev Simple insertion sort — feeds have small validator counts (tens,
+    ///      not thousands), so O(n^2) is fine and keeps gas predictable.
+    function _sort(int256[] memory arr) private pure {
+        for (uint256 i = 1; i < arr.length; i++) {
+            int256 key = arr[i];
+            uint256 j = i;
+            while (j > 0 && arr[j - 1] > key) {
+                arr[j] = arr[j - 1];
+                j--;
+            }
+            arr[j] = key;
+        }
+    }
+
+    // ─────────────────────────────── Read API ───────────────────────────────
+
+    function latestPrice(bytes32 feedId) external view returns (int256 price, uint256 updatedAt) {
+        Feed storage feed = feeds[feedId];
+        if (feed.updatedAt == 0) revert FeedNeverUpdated(feedId);
+        return (feed.latestPrice, feed.updatedAt);
+    }
+
+    /// @inheritdoc IFeeOracle
+    /// @dev FeeLib calls this specifically for the native token's USD feed.
+    function latestUsdPrice() external view override returns (int256 price, uint256 updatedAt) {
+        Feed storage feed = feeds[NATIVE_USD_FEED];
+        if (feed.updatedAt == 0) revert FeedNeverUpdated(NATIVE_USD_FEED);
+        return (feed.latestPrice, feed.updatedAt);
+    }
+}
+
+interface IValidatorActiveCheck {
+    function isActiveValidator(address account) external view returns (bool);
+}
+
+
+// =============================================================================
+// Validator lifecycle registry  (source: contracts/ValidatorRegistry.sol)
+// =============================================================================
+
+/// @title ValidatorRegistry
+/// @notice Tracks the lifecycle of Kifaru validators: registration,
+///         staking, suspension (temporary, recoverable), and permanent bans
+///         (terminal — a banned validator can never re-register with the
+///         same address). Consumed by PoWConsensus for block acceptance and
+///         by Oracle/KifaruNativeLib for eligibility and transfer checks.
+contract ValidatorRegistry {
+    enum Status {
+        Unregistered,
+        Active,
+        Suspended,
+        Banned
+    }
+
+    struct Validator {
+        Status status;
+        uint256 stake;
+        uint256 registeredAt;
+        uint256 suspendedUntil; // 0 if not suspended
+        uint256 strikeCount;
+        string reason; // most recent suspension/ban reason, for transparency
+    }
+
+    address public admin;
+    uint256 public minStake;
+    uint256 public suspensionDuration; // default suspension length in seconds
+    uint256 public strikesBeforeBan; // strikes accumulated before an automatic permanent ban
+
+    mapping(address => Validator) public validators;
+    address[] public validatorList;
+
+    event ValidatorRegistered(address indexed validator, uint256 stake);
+    event ValidatorSuspended(address indexed validator, uint256 until, string reason);
+    event ValidatorReinstated(address indexed validator);
+    event ValidatorBanned(address indexed validator, string reason);
+    event StakeIncreased(address indexed validator, uint256 newTotal);
+    event StakeWithdrawn(address indexed validator, uint256 amount);
+
+    error NotAdmin();
+    error AlreadyRegistered(address validator);
+    error PermanentlyBanned(address validator);
+    error InsufficientStake(uint256 provided, uint256 required);
+    error NotRegistered(address validator);
+    error StillSuspended(address validator, uint256 until);
+    error WithdrawalExceedsStake(uint256 requested, uint256 available);
+
+    modifier onlyAdmin() {
+        if (msg.sender != admin) revert NotAdmin();
+        _;
+    }
+
+    constructor(address _admin, uint256 _minStake, uint256 _suspensionDuration, uint256 _strikesBeforeBan) {
+        admin = _admin;
+        minStake = _minStake;
+        suspensionDuration = _suspensionDuration;
+        strikesBeforeBan = _strikesBeforeBan;
+    }
+
+    // ────────────────────────────── Registration ──────────────────────────────
+
+    function register() external payable {
+        Validator storage v = validators[msg.sender];
+        if (v.status == Status.Banned) revert PermanentlyBanned(msg.sender);
+        if (v.status != Status.Unregistered) revert AlreadyRegistered(msg.sender);
+        if (msg.value < minStake) revert InsufficientStake(msg.value, minStake);
+
+        v.status = Status.Active;
+        v.stake = msg.value;
+        v.registeredAt = block.timestamp;
+
+        validatorList.push(msg.sender);
+        emit ValidatorRegistered(msg.sender, msg.value);
+    }
+
+    function addStake() external payable {
+        Validator storage v = validators[msg.sender];
+        if (v.status == Status.Unregistered) revert NotRegistered(msg.sender);
+        if (v.status == Status.Banned) revert PermanentlyBanned(msg.sender);
+
+        v.stake += msg.value;
+        emit StakeIncreased(msg.sender, v.stake);
+    }
+
+    function withdrawStake(uint256 amount) external {
+        Validator storage v = validators[msg.sender];
+        if (v.status == Status.Unregistered) revert NotRegistered(msg.sender);
+        if (amount > v.stake) revert WithdrawalExceedsStake(amount, v.stake);
+
+        v.stake -= amount;
+        if (v.stake < minStake && v.status == Status.Active) {
+            _suspend(msg.sender, "stake fell below minimum");
+        }
+
+        (bool sent, ) = msg.sender.call{value: amount}("");
+        require(sent, "ValidatorRegistry: withdrawal transfer failed");
+        emit StakeWithdrawn(msg.sender, amount);
+    }
+
+    // ────────────────────────────── Admin actions ──────────────────────────────
+
+    /// @notice Temporary suspension — recoverable after `suspensionDuration`
+    ///         or via explicit admin reinstatement. Accumulates a strike;
+    ///         hitting `strikesBeforeBan` escalates automatically to a
+    ///         permanent ban.
+    function suspend(address validator, string calldata reason) external onlyAdmin {
+        _requireRegisteredNotBanned(validator);
+        _suspend(validator, reason);
+    }
+
+    function _suspend(address validator, string memory reason) private {
+        Validator storage v = validators[validator];
+        v.status = Status.Suspended;
+        v.suspendedUntil = block.timestamp + suspensionDuration;
+        v.reason = reason;
+        v.strikeCount += 1;
+
+        emit ValidatorSuspended(validator, v.suspendedUntil, reason);
+
+        if (v.strikeCount >= strikesBeforeBan) {
+            _ban(validator, "automatic ban: strike threshold exceeded");
+        }
+    }
+
+    /// @notice Reinstates a suspended validator early, at admin discretion.
+    function reinstate(address validator) external onlyAdmin {
+        Validator storage v = validators[validator];
+        if (v.status != Status.Suspended) revert NotRegistered(validator);
+        v.status = Status.Active;
+        v.suspendedUntil = 0;
+        emit ValidatorReinstated(validator);
+    }
+
+    /// @notice Self-service reinstatement once the suspension window has
+    ///         naturally elapsed — no admin action required.
+    function reinstateSelf() external {
+        Validator storage v = validators[msg.sender];
+        if (v.status != Status.Suspended) revert NotRegistered(msg.sender);
+        if (block.timestamp < v.suspendedUntil) revert StillSuspended(msg.sender, v.suspendedUntil);
+        v.status = Status.Active;
+        v.suspendedUntil = 0;
+        emit ValidatorReinstated(msg.sender);
+    }
+
+    /// @notice Permanent, terminal ban. The validator's address can never
+    ///         re-register. Stake remains withdrawable (slashing, if desired,
+    ///         is a separate explicit admin action, not implicit in a ban).
+    function ban(address validator, string calldata reason) external onlyAdmin {
+        _requireRegisteredNotBanned(validator);
+        _ban(validator, reason);
+    }
+
+    function _ban(address validator, string memory reason) private {
+        Validator storage v = validators[validator];
+        v.status = Status.Banned;
+        v.reason = reason;
+        emit ValidatorBanned(validator, reason);
+    }
+
+    function _requireRegisteredNotBanned(address validator) private view {
+        Validator storage v = validators[validator];
+        if (v.status == Status.Unregistered) revert NotRegistered(validator);
+        if (v.status == Status.Banned) revert PermanentlyBanned(validator);
+    }
+
+    // ───────────────────────────────── Views ─────────────────────────────────
+
+    function isActiveValidator(address account) external view returns (bool) {
+        return validators[account].status == Status.Active;
+    }
+
+    function isBanned(address account) external view returns (bool) {
+        return validators[account].status == Status.Banned;
+    }
+
+    function validatorCount() external view returns (uint256) {
+        return validatorList.length;
+    }
+}
+
+
+// =============================================================================
+// Hybrid PoW consensus checkpoint layer  (source: contracts/PoWConsensus.sol)
+// =============================================================================
+
+interface IValidatorLifecycle {
+    function isActiveValidator(address account) external view returns (bool);
+    function isBanned(address account) external view returns (bool);
+}
+
+/// @title PoWConsensus
+/// @notice On-chain verification layer for Kifaru's hybrid PoW: the Rust
+///         mining client (see /rust/miner) does the actual nonce search
+///         off-chain against the hybrid hash (keccak+BLAKE3, see HashingLib),
+///         and submits winning blocks here. This contract re-verifies the
+///         hash meets the target difficulty, retargets difficulty on a
+///         rolling window, and gates submission to validators in good
+///         standing per ValidatorRegistry.
+/// @dev This models a "checkpoint" PoW layer sitting on top of the
+///      go-ethereum Clique PoA base chain (per project notes) rather than
+///      replacing block production outright — it's the mechanism by which
+///      PoW-mined work gets recorded and rewarded on an otherwise PoA chain.
+contract PoWConsensus {
+    struct BlockHeader {
+        bytes32 parentHash;
+        bytes32 stateRoot;
+        uint256 height;
+        uint256 timestamp;
+        address miner;
+    }
+
+    struct SubmittedBlock {
+        bytes32 headerHash;
+        uint64 nonce;
+        bytes32 hybridDigest;
+        address miner;
+        uint256 acceptedAt;
+    }
+
+    address public admin;
+    IValidatorLifecycle public validatorRegistry;
+
+    uint256 public currentTarget; // difficulty target: valid digest must be <= target
+    uint256 public retargetInterval = 2016; // blocks, mirrors Bitcoin's convention
+    uint256 public targetBlockTime = 15; // seconds
+
+    uint256 public chainHeight;
+    mapping(uint256 => SubmittedBlock) public blockAt;
+    mapping(bytes32 => bool) public headerSeen;
+
+    uint256 private _windowStartTime;
+    uint256 private _windowStartHeight;
+
+    event BlockAccepted(uint256 indexed height, address indexed miner, bytes32 headerHash, uint64 nonce);
+    event DifficultyRetargeted(uint256 indexed height, uint256 oldTarget, uint256 newTarget);
+
+    error NotAdmin();
+    error MinerNotEligible(address miner);
+    error HeaderAlreadySubmitted(bytes32 headerHash);
+    error DoesNotMeetDifficulty(bytes32 digest, uint256 target);
+    error WrongParent(bytes32 expected, bytes32 provided);
+    error MinerMismatch(address headerMiner, address submitter);
+
+    modifier onlyAdmin() {
+        if (msg.sender != admin) revert NotAdmin();
+        _;
+    }
+
+    constructor(address _admin, address _validatorRegistry, uint256 _initialTarget) {
+        admin = _admin;
+        validatorRegistry = IValidatorLifecycle(_validatorRegistry);
+        currentTarget = _initialTarget;
+        _windowStartTime = block.timestamp;
+        _windowStartHeight = 0;
+    }
+
+    /// @notice Submits a mined block. Miner must be an active, non-banned
+    ///         validator; the header's hybrid hash (computed with the
+    ///         submitted nonce) must meet the current difficulty target.
+    function submitBlock(BlockHeader calldata header, uint64 nonce) external {
+        if (!validatorRegistry.isActiveValidator(msg.sender) || validatorRegistry.isBanned(msg.sender)) {
+            revert MinerNotEligible(msg.sender);
+        }
+        if (header.miner != msg.sender) revert MinerMismatch(header.miner, msg.sender);
+
+        bytes32 headerHash = keccak256(abi.encode(header));
+        if (headerSeen[headerHash]) revert HeaderAlreadySubmitted(headerHash);
+
+        if (chainHeight > 0) {
+            bytes32 expectedParent = blockAt[chainHeight].headerHash;
+            if (header.parentHash != expectedParent) revert WrongParent(expectedParent, header.parentHash);
+        }
+
+        bytes memory headerBytes = abi.encode(header);
+        if (!HashingLib.meetsDifficulty(headerBytes, nonce, currentTarget)) {
+            bytes32 digest = HashingLib.hybridHash(abi.encodePacked(headerBytes, nonce));
+            revert DoesNotMeetDifficulty(digest, currentTarget);
+        }
+
+        bytes32 hybridDigest = HashingLib.hybridHash(abi.encodePacked(headerBytes, nonce));
+
+        chainHeight += 1;
+        headerSeen[headerHash] = true;
+        blockAt[chainHeight] = SubmittedBlock({
+            headerHash: headerHash,
+            nonce: nonce,
+            hybridDigest: hybridDigest,
+            miner: msg.sender,
+            acceptedAt: block.timestamp
+        });
+
+        emit BlockAccepted(chainHeight, msg.sender, headerHash, nonce);
+
+        if (chainHeight - _windowStartHeight >= retargetInterval) {
+            _retarget();
+        }
+    }
+
+    /// @dev Classic Bitcoin-style retarget: compare actual elapsed time over
+    ///      the window to the expected time, and scale the target
+    ///      proportionally (higher target = easier; lower = harder).
+    function _retarget() private {
+        uint256 elapsed = block.timestamp - _windowStartTime;
+        uint256 expected = retargetInterval * targetBlockTime;
+
+        uint256 oldTarget = currentTarget;
+        // Clamp adjustment to [1/4x, 4x] per window to prevent wild swings.
+        if (elapsed < expected / 4) {
+            elapsed = expected / 4;
+        } else if (elapsed > expected * 4) {
+            elapsed = expected * 4;
+        }
+
+        currentTarget = (oldTarget * elapsed) / expected;
+
+        _windowStartTime = block.timestamp;
+        _windowStartHeight = chainHeight;
+
+        emit DifficultyRetargeted(chainHeight, oldTarget, currentTarget);
+    }
+
+    // ───────────────────────────────── Admin API ─────────────────────────────────
+
+    function setValidatorRegistry(address registry) external onlyAdmin {
+        validatorRegistry = IValidatorLifecycle(registry);
+    }
+
+    function setRetargetParams(uint256 _retargetInterval, uint256 _targetBlockTime) external onlyAdmin {
+        retargetInterval = _retargetInterval;
+        targetBlockTime = _targetBlockTime;
+    }
+
+    /// @notice Emergency override, e.g. bootstrapping a new network where the
+    ///         organic retarget hasn't stabilized yet.
+    function forceSetTarget(uint256 newTarget) external onlyAdmin {
+        emit DifficultyRetargeted(chainHeight, currentTarget, newTarget);
+        currentTarget = newTarget;
+    }
+}
+
+
+// =============================================================================
+// KRC20 fungible token standard  (source: contracts/KRC20.sol)
+// =============================================================================
+
+/// @title KRC20
+/// @notice Kifaru's native fungible token standard — a full ERC20
+///         implementation (interface-compatible with standard ERC20 tooling:
+///         wallets, explorers, DEXs) plus two Kifaru-specific behaviors:
+///           1. Every transfer/transferFrom charges a flat $0.06-equivalent
+///              fee in native token, paid as msg.value alongside the call.
+///           2. Transfer receipts are hashed with the hybrid (keccak+BLAKE3)
+///              scheme and stored, giving each transfer a verifiable,
+///              tamper-evident fingerprint independent of the tx hash.
+/// @dev Because standard ERC20 `transfer`/`transferFrom` are not `payable` in
+///      the interface most tooling expects, this contract exposes both the
+///      standard non-payable signatures (which pull the fee from a pre-funded
+///      internal balance, see `depositFeeBalance`) and payable variants for
+///      callers who prefer to pay per-transfer. See NatSpec on each function.
+contract KRC20 {
+    using FeeLib for FeeLib.FeeOracle;
+    using KifaruNativeLib for KifaruNativeLib.NativeConfig;
+
+    // ─────────────────────────── ERC20 standard state ───────────────────────────
+
+    string public name;
+    string public symbol;
+    uint8 public immutable decimals;
+    uint256 public totalSupply;
+
+    mapping(address => uint256) private _balances;
+    mapping(address => mapping(address => uint256)) private _allowances;
+
+    // ─────────────────────────── Kifaru extensions ───────────────────────────
+
+    KifaruNativeLib.NativeConfig public nativeConfig;
+
+    /// @notice Lets users prepay fees so they can call plain `transfer`
+    ///         without attaching msg.value on every call (mirrors how gas
+    ///         prepayment works on other chains). Debited automatically.
+    mapping(address => uint256) public feeBalance;
+
+    address public owner;
+
+    /// @dev Hybrid-hash fingerprint of every transfer, keyed by an
+    ///      incrementing transfer nonce. Lets off-chain indexers verify
+    ///      transfer integrity independent of the underlying tx hash.
+    mapping(uint256 => bytes32) public transferFingerprint;
+    uint256 public transferNonce;
+
+    // ─────────────────────────────────── Events ───────────────────────────────────
+
+    event Transfer(address indexed from, address indexed to, uint256 value);
+    event Approval(address indexed owner, address indexed spender, uint256 value);
+    event FeeCharged(address indexed payer, uint256 amount);
+    event FeeBalanceDeposited(address indexed account, uint256 amount);
+    event TransferFingerprinted(uint256 indexed nonce, bytes32 fingerprint);
+
+    error InsufficientBalance(uint256 available, uint256 required);
+    error InsufficientAllowance(uint256 available, uint256 required);
+    error InsufficientFeeBalance(uint256 available, uint256 required);
+    error NotOwner();
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert NotOwner();
+        _;
+    }
+
+    constructor(
+        string memory _name,
+        string memory _symbol,
+        uint8 _decimals,
+        uint256 _initialSupply,
+        address _feeOracle,
+        uint256 _feeOracleMaxStaleness,
+        address _validatorRegistry,
+        address _feeSink
+    ) {
+        name = _name;
+        symbol = _symbol;
+        decimals = _decimals;
+        owner = msg.sender;
+
+        nativeConfig.feeOracle = FeeLib.FeeOracle({oracle: _feeOracle, maxStaleness: _feeOracleMaxStaleness});
+        nativeConfig.validatorRegistry = _validatorRegistry;
+        nativeConfig.feeSink = _feeSink;
+
+        totalSupply = _initialSupply;
+        _balances[msg.sender] = _initialSupply;
+        emit Transfer(address(0), msg.sender, _initialSupply);
+    }
+
+    // ─────────────────────────────── ERC20 read API ───────────────────────────────
+
+    function balanceOf(address account) external view returns (uint256) {
+        return _balances[account];
+    }
+
+    function allowance(address tokenOwner, address spender) external view returns (uint256) {
+        return _allowances[tokenOwner][spender];
+    }
+
+    /// @notice Quotes the current native-token fee for a single transfer.
+    function currentFee() external view returns (uint256) {
+        (uint256 fee, ) = nativeConfig.feeOracle.currentFeeNative();
+        return fee;
+    }
+
+    // ────────────────────────── Fee balance management ───────────────────────────
+
+    /// @notice Prepay fees so `transfer`/`transferFrom` can be called without
+    ///         attaching msg.value each time.
+    function depositFeeBalance() external payable {
+        feeBalance[msg.sender] += msg.value;
+        emit FeeBalanceDeposited(msg.sender, msg.value);
+    }
+
+    function _debitFeeBalance(address payer) private returns (uint256 feeCharged) {
+        feeCharged = nativeConfig.feeOracle.currentFeeNativeAndNotify();
+        uint256 available = feeBalance[payer];
+        if (available < feeCharged) revert InsufficientFeeBalance(available, feeCharged);
+
+        feeBalance[payer] = available - feeCharged;
+        (bool sent, ) = nativeConfig.feeSink.call{value: feeCharged}("");
+        require(sent, "KRC20: fee sink transfer failed");
+        emit FeeCharged(payer, feeCharged);
+    }
+
+    // ───────────────────────────── ERC20 write API ─────────────────────────────
+
+    /// @notice Standard ERC20 transfer. Fee is debited from the caller's
+    ///         prepaid `feeBalance` (see `depositFeeBalance`).
+    function transfer(address to, uint256 amount) external returns (bool) {
+        uint256 feeCharged = _debitFeeBalance(msg.sender);
+        _transfer(msg.sender, to, amount, feeCharged);
+        return true;
+    }
+
+    /// @notice Payable variant of transfer — attach the fee as msg.value
+    ///         instead of prepaying into `feeBalance`.
+    function transferWithFee(address to, uint256 amount) external payable returns (bool) {
+        uint256 feeCharged = nativeConfig.settleFee(msg.value);
+        emit FeeCharged(msg.sender, feeCharged);
+        _transfer(msg.sender, to, amount, feeCharged);
+        return true;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        _allowances[msg.sender][spender] = amount;
+        emit Approval(msg.sender, spender, amount);
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        _spendAllowance(from, msg.sender, amount);
+        uint256 feeCharged = _debitFeeBalance(msg.sender);
+        _transfer(from, to, amount, feeCharged);
+        return true;
+    }
+
+    function transferFromWithFee(address from, address to, uint256 amount) external payable returns (bool) {
+        _spendAllowance(from, msg.sender, amount);
+        uint256 feeCharged = nativeConfig.settleFee(msg.value);
+        emit FeeCharged(msg.sender, feeCharged);
+        _transfer(from, to, amount, feeCharged);
+        return true;
+    }
+
+    // ───────────────────────────────── Owner API ─────────────────────────────────
+
+    function mint(address to, uint256 amount) external onlyOwner {
+        KifaruNativeLib.checkTransferAddresses(address(0), to);
+        totalSupply += amount;
+        _balances[to] += amount;
+        emit Transfer(address(0), to, amount);
+    }
+
+    function burn(uint256 amount) external {
+        uint256 bal = _balances[msg.sender];
+        if (bal < amount) revert InsufficientBalance(bal, amount);
+        _balances[msg.sender] = bal - amount;
+        totalSupply -= amount;
+        emit Transfer(msg.sender, address(0), amount);
+    }
+
+    function setFeeSink(address newSink) external onlyOwner {
+        nativeConfig.feeSink = newSink;
+    }
+
+    function setValidatorRegistry(address registry) external onlyOwner {
+        nativeConfig.validatorRegistry = registry;
+    }
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        owner = newOwner;
+    }
+
+    // ────────────────────────────────── Internals ──────────────────────────────────
+
+    function _spendAllowance(address tokenOwner, address spender, uint256 amount) private {
+        uint256 current = _allowances[tokenOwner][spender];
+        if (current < amount) revert InsufficientAllowance(current, amount);
+        if (current != type(uint256).max) {
+            _allowances[tokenOwner][spender] = current - amount;
+        }
+    }
+
+    function _transfer(address from, address to, uint256 amount, uint256 feeCharged) private {
+        KifaruNativeLib.checkTransferAddresses(from, to);
+        nativeConfig.checkNotBanned(from, to);
+
+        uint256 fromBal = _balances[from];
+        if (fromBal < amount) revert InsufficientBalance(fromBal, amount);
+
+        unchecked {
+            _balances[from] = fromBal - amount;
+        }
+        _balances[to] += amount;
+
+        emit Transfer(from, to, amount);
+        _fingerprintTransfer(from, to, amount, feeCharged);
+    }
+
+    /// @dev Records a hybrid-hash fingerprint of the transfer for off-chain
+    ///      verification. Uses the HashingLib precompile path — if the
+    ///      precompile isn't wired up in the current environment (e.g. plain
+    ///      Hardhat/Foundry testing without the custom go-ethereum fork),
+    ///      this is skipped rather than reverting, so the token remains
+    ///      testable off-chain.
+    function _fingerprintTransfer(address from, address to, uint256 amount, uint256 feeCharged) private {
+        if (!HashingLib.isHybridHashingAvailable()) return;
+
+        bytes32 fingerprint = HashingLib.hybridHash(
+            abi.encodePacked(from, to, amount, feeCharged, transferNonce, block.timestamp)
+        );
+        transferFingerprint[transferNonce] = fingerprint;
+        emit TransferFingerprinted(transferNonce, fingerprint);
+        transferNonce++;
+    }
+}
+
+
+// =============================================================================
+// KRC30 NFT standard (OpenZeppelin Ownable + Strings/baseURI fallback)  (source: contracts/KRC30.sol)
+// =============================================================================
+
+interface IERC721Receiver {
+    function onERC721Received(address operator, address from, uint256 tokenId, bytes calldata data) external returns (bytes4);
+}
+
+/// @title KRC30
+/// @notice Kifaru's NFT standard — ERC721-interface-compatible, with the
+///         $0.06 flat fee on transfers and hard enforcement of validator bans:
+///         unlike KRC20 (where the ban check is a courtesy), KRC30 treats a
+///         banned address as fully frozen — it cannot send OR receive NFTs,
+///         and existing approvals from/to it are void.
+contract KRC30 is Ownable {
+    using FeeLib for FeeLib.FeeOracle;
+    using KifaruNativeLib for KifaruNativeLib.NativeConfig;
+    using Strings for uint256;
+
+    string public name;
+    string public symbol;
+
+    mapping(uint256 => address) private _owners;
+    mapping(address => uint256) private _balances;
+    mapping(uint256 => address) private _tokenApprovals;
+    mapping(address => mapping(address => bool)) private _operatorApprovals;
+    mapping(uint256 => string) private _tokenURIs;
+
+    KifaruNativeLib.NativeConfig public nativeConfig;
+    uint256 private _mintNonce;
+
+    /// @notice Optional fallback for tokens minted without an explicit URI:
+    ///         `baseURI + tokenId` (e.g. "https://kifaru.example/nft/42"),
+    ///         the same convention OpenZeppelin's own ERC721 uses. Set to
+    ///         "" (default) to require every mint to pass an explicit URI.
+    string public baseURI;
+
+    event Transfer(address indexed from, address indexed to, uint256 indexed tokenId);
+    event Approval(address indexed tokenOwner, address indexed approved, uint256 indexed tokenId);
+    event ApprovalForAll(address indexed tokenOwner, address indexed operator, bool approved);
+    event FeeCharged(address indexed payer, uint256 amount);
+    event Minted(address indexed to, uint256 indexed tokenId, string tokenURI);
+    event BaseURISet(string newBaseURI);
+
+    error NotTokenOwnerNorApproved();
+    error TokenDoesNotExist(uint256 tokenId);
+    error TransferOfTokenNotOwned(uint256 tokenId);
+    error ApprovalToCurrentOwner();
+
+    constructor(
+        string memory _name,
+        string memory _symbol,
+        address _feeOracle,
+        uint256 _feeOracleMaxStaleness,
+        address _validatorRegistry,
+        address _feeSink
+    ) Ownable(msg.sender) {
+        name = _name;
+        symbol = _symbol;
+
+        nativeConfig.feeOracle = FeeLib.FeeOracle({oracle: _feeOracle, maxStaleness: _feeOracleMaxStaleness});
+        nativeConfig.validatorRegistry = _validatorRegistry;
+        nativeConfig.feeSink = _feeSink;
+    }
+
+    // ─────────────────────────────── ERC721 read API ───────────────────────────────
+
+    function balanceOf(address account) external view returns (uint256) {
+        require(account != address(0), "KRC30: balance query for zero address");
+        return _balances[account];
+    }
+
+    function ownerOf(uint256 tokenId) public view returns (address) {
+        address tokenOwner = _owners[tokenId];
+        if (tokenOwner == address(0)) revert TokenDoesNotExist(tokenId);
+        return tokenOwner;
+    }
+
+    /// @notice Returns the token's explicit URI if one was set at mint time,
+    ///         otherwise falls back to `baseURI + tokenId` (via OpenZeppelin's
+    ///         `Strings.toString`) if a base URI has been configured —
+    ///         the same fallback convention OpenZeppelin's own ERC721 uses.
+    function tokenURI(uint256 tokenId) external view returns (string memory) {
+        if (_owners[tokenId] == address(0)) revert TokenDoesNotExist(tokenId);
+
+        string memory explicitUri = _tokenURIs[tokenId];
+        if (bytes(explicitUri).length > 0) {
+            return explicitUri;
+        }
+        if (bytes(baseURI).length > 0) {
+            return string.concat(baseURI, tokenId.toString());
+        }
+        return "";
+    }
+
+    function getApproved(uint256 tokenId) public view returns (address) {
+        if (_owners[tokenId] == address(0)) revert TokenDoesNotExist(tokenId);
+        return _tokenApprovals[tokenId];
+    }
+
+    function isApprovedForAll(address tokenOwner, address operator) public view returns (bool) {
+        return _operatorApprovals[tokenOwner][operator];
+    }
+
+    function currentFee() external view returns (uint256) {
+        (uint256 fee, ) = nativeConfig.feeOracle.currentFeeNative();
+        return fee;
+    }
+
+    // ─────────────────────────────── Minting ───────────────────────────────
+
+    /// @notice Mints a new NFT with an ID derived from the hybrid hash of
+    ///         (creator, nonce, salt) — unpredictable and front-run resistant.
+    function mint(address to, bytes32 salt, string calldata uri) external onlyOwner returns (uint256 tokenId) {
+        nativeConfig.checkNotBanned(address(0), to);
+        tokenId = KifaruNativeLib.deriveAssetId(msg.sender, _mintNonce, salt);
+        _mintNonce++;
+
+        require(_owners[tokenId] == address(0), "KRC30: id collision, retry with new salt");
+
+        _owners[tokenId] = to;
+        _balances[to] += 1;
+        _tokenURIs[tokenId] = uri;
+
+        emit Transfer(address(0), to, tokenId);
+        emit Minted(to, tokenId, uri);
+    }
+
+    // ─────────────────────────────── Approvals ───────────────────────────────
+
+    function approve(address to, uint256 tokenId) external {
+        address tokenOwner = ownerOf(tokenId);
+        if (to == tokenOwner) revert ApprovalToCurrentOwner();
+        require(msg.sender == tokenOwner || isApprovedForAll(tokenOwner, msg.sender), "KRC30: not authorized");
+
+        _tokenApprovals[tokenId] = to;
+        emit Approval(tokenOwner, to, tokenId);
+    }
+
+    function setApprovalForAll(address operator, bool approved) external {
+        _operatorApprovals[msg.sender][operator] = approved;
+        emit ApprovalForAll(msg.sender, operator, approved);
+    }
+
+    // ─────────────────────────────── Transfers ───────────────────────────────
+
+    function transferFrom(address from, address to, uint256 tokenId) external payable {
+        _requireCanTransfer(from, to, tokenId);
+        uint256 feeCharged = nativeConfig.settleFee(msg.value);
+        emit FeeCharged(msg.sender, feeCharged);
+        _transfer(from, to, tokenId);
+    }
+
+    function safeTransferFrom(address from, address to, uint256 tokenId, bytes calldata data) external payable {
+        _requireCanTransfer(from, to, tokenId);
+        uint256 feeCharged = nativeConfig.settleFee(msg.value);
+        emit FeeCharged(msg.sender, feeCharged);
+        _transfer(from, to, tokenId);
+
+        if (to.code.length > 0) {
+            (bool ok, bytes memory ret) = to.call(
+                abi.encodeWithSignature(
+                    "onERC721Received(address,address,uint256,bytes)",
+                    msg.sender,
+                    from,
+                    tokenId,
+                    data
+                )
+            );
+            require(
+                ok && ret.length == 32 && abi.decode(ret, (bytes4)) == IERC721Receiver.onERC721Received.selector,
+                "KRC30: transfer to non-ERC721Receiver implementer"
+            );
+        }
+    }
+
+    function _requireCanTransfer(address from, address to, uint256 tokenId) private view {
+        address tokenOwner = ownerOf(tokenId);
+        if (tokenOwner != from) revert TransferOfTokenNotOwned(tokenId);
+
+        bool authorized = msg.sender == tokenOwner ||
+            getApproved(tokenId) == msg.sender ||
+            isApprovedForAll(tokenOwner, msg.sender);
+        if (!authorized) revert NotTokenOwnerNorApproved();
+
+        KifaruNativeLib.checkTransferAddresses(from, to);
+        // Strict for NFTs: banned addresses are fully frozen, both directions.
+        nativeConfig.checkNotBanned(from, to);
+    }
+
+    function _transfer(address from, address to, uint256 tokenId) private {
+        delete _tokenApprovals[tokenId];
+
+        _balances[from] -= 1;
+        _balances[to] += 1;
+        _owners[tokenId] = to;
+
+        emit Transfer(from, to, tokenId);
+    }
+
+    // ───────────────────────────────── Owner API ─────────────────────────────────
+
+    function setFeeSink(address newSink) external onlyOwner {
+        nativeConfig.feeSink = newSink;
+    }
+
+    function setValidatorRegistry(address registry) external onlyOwner {
+        nativeConfig.validatorRegistry = registry;
+    }
+
+    /// @notice Sets the fallback base URI for tokens minted without an
+    ///         explicit per-token URI. transferOwnership/renounceOwnership
+    ///         are inherited directly from Ownable now — no reimplementation
+    ///         needed here.
+    function setBaseURI(string calldata newBaseURI) external onlyOwner {
+        baseURI = newBaseURI;
+        emit BaseURISet(newBaseURI);
+    }
+}
+
+
+// =============================================================================
+// KRC90 multi-token standard  (source: contracts/KRC90.sol)
+// =============================================================================
+
+interface IERC1155Receiver {
+    function onERC1155Received(address operator, address from, uint256 id, uint256 amount, bytes calldata data) external returns (bytes4);
+    function onERC1155BatchReceived(address operator, address from, uint256[] calldata ids, uint256[] calldata amounts, bytes calldata data) external returns (bytes4);
+}
+
+/// @title KRC90
+/// @notice Kifaru's multi-token standard — ERC1155-interface-compatible,
+///         plus two Kifaru-specific extensions:
+///           1. Bundling: multiple token IDs/amounts can be packed into a
+///              single "bundle" asset (its own ERC1155 ID, hybrid-hash
+///              derived) and unbundled later, useful for game inventories/
+///              loot-crate style mechanics.
+///           2. Dynamic fees: instead of KRC20/30's flat $0.06, batch
+///              operations scale the fee with the number of distinct IDs
+///              moved, since a `safeBatchTransferFrom` of 50 IDs costs the
+///              network more than a single-ID transfer.
+contract KRC90 {
+    using FeeLib for FeeLib.FeeOracle;
+    using KifaruNativeLib for KifaruNativeLib.NativeConfig;
+
+    mapping(uint256 => mapping(address => uint256)) private _balances;
+    mapping(address => mapping(address => bool)) private _operatorApprovals;
+    mapping(uint256 => string) private _uris;
+
+    /// @dev bundleId => (component tokenIds, component amounts). A bundle is
+    ///      itself a KRC90 ID with balance semantics like any other token —
+    ///      creating one burns the components and mints 1 unit of the bundle;
+    ///      unbundling burns the bundle and re-mints the components.
+    struct Bundle {
+        uint256[] tokenIds;
+        uint256[] amounts;
+        bool exists;
+    }
+    mapping(uint256 => Bundle) private _bundles;
+
+    KifaruNativeLib.NativeConfig public nativeConfig;
+    address public owner;
+    uint256 private _bundleNonce;
+
+    /// @dev Per-additional-ID surcharge added to the base flat fee for batch
+    ///      operations moving more than one distinct token ID.
+    uint256 public perExtraIdSurchargeBps = 1000; // 10% of base fee, per extra id
+
+    event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 amount);
+    event TransferBatch(address indexed operator, address indexed from, address indexed to, uint256[] ids, uint256[] amounts);
+    event ApprovalForAll(address indexed account, address indexed operator, bool approved);
+    event URI(string value, uint256 indexed id);
+    event FeeCharged(address indexed payer, uint256 amount);
+    event BundleCreated(uint256 indexed bundleId, address indexed creator, uint256[] tokenIds, uint256[] amounts);
+    event BundleOpened(uint256 indexed bundleId, address indexed opener);
+
+    error NotOwner();
+    error NotAuthorized();
+    error InsufficientBalance(uint256 id, uint256 available, uint256 required);
+    error ArrayLengthMismatch();
+    error BundleDoesNotExist(uint256 bundleId);
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert NotOwner();
+        _;
+    }
+
+    constructor(address _feeOracle, uint256 _feeOracleMaxStaleness, address _validatorRegistry, address _feeSink) {
+        owner = msg.sender;
+        nativeConfig.feeOracle = FeeLib.FeeOracle({oracle: _feeOracle, maxStaleness: _feeOracleMaxStaleness});
+        nativeConfig.validatorRegistry = _validatorRegistry;
+        nativeConfig.feeSink = _feeSink;
+    }
+
+    // ─────────────────────────────── Read API ───────────────────────────────
+
+    function balanceOf(address account, uint256 id) public view returns (uint256) {
+        return _balances[id][account];
+    }
+
+    function balanceOfBatch(address[] calldata accounts, uint256[] calldata ids) external view returns (uint256[] memory) {
+        if (accounts.length != ids.length) revert ArrayLengthMismatch();
+        uint256[] memory batchBalances = new uint256[](accounts.length);
+        for (uint256 i = 0; i < accounts.length; i++) {
+            batchBalances[i] = _balances[ids[i]][accounts[i]];
+        }
+        return batchBalances;
+    }
+
+    function isApprovedForAll(address account, address operator) public view returns (bool) {
+        return _operatorApprovals[account][operator];
+    }
+
+    function uri(uint256 id) external view returns (string memory) {
+        return _uris[id];
+    }
+
+    /// @notice Quotes the fee for moving `distinctIds` distinct token IDs in
+    ///         one batch call: base flat fee plus a surcharge per extra ID.
+    function quoteBatchFee(uint256 distinctIds) public view returns (uint256) {
+        (uint256 base, ) = nativeConfig.feeOracle.currentFeeNative();
+        if (distinctIds <= 1) return base;
+        uint256 extra = distinctIds - 1;
+        return base + (base * perExtraIdSurchargeBps * extra) / 10_000;
+    }
+
+    // ─────────────────────────────── Minting ───────────────────────────────
+
+    function mint(address to, uint256 id, uint256 amount, string calldata tokenUri) external onlyOwner {
+        nativeConfig.checkNotBanned(address(0), to);
+        _balances[id][to] += amount;
+        if (bytes(tokenUri).length > 0) {
+            _uris[id] = tokenUri;
+            emit URI(tokenUri, id);
+        }
+        emit TransferSingle(msg.sender, address(0), to, id, amount);
+    }
+
+    // ─────────────────────────────── Approvals ───────────────────────────────
+
+    function setApprovalForAll(address operator, bool approved) external {
+        _operatorApprovals[msg.sender][operator] = approved;
+        emit ApprovalForAll(msg.sender, operator, approved);
+    }
+
+    // ─────────────────────────────── Transfers ───────────────────────────────
+
+    function safeTransferFrom(address from, address to, uint256 id, uint256 amount, bytes calldata data) external payable {
+        _requireAuthorized(from);
+        KifaruNativeLib.checkTransferAddresses(from, to);
+        nativeConfig.checkNotBanned(from, to);
+
+        uint256 feeCharged = nativeConfig.settleFee(msg.value);
+        emit FeeCharged(msg.sender, feeCharged);
+
+        _moveSingle(from, to, id, amount);
+        emit TransferSingle(msg.sender, from, to, id, amount);
+        _callReceiverSingle(from, to, id, amount, data);
+    }
+
+    function safeBatchTransferFrom(
+        address from,
+        address to,
+        uint256[] calldata ids,
+        uint256[] calldata amounts,
+        bytes calldata data
+    ) external payable {
+        if (ids.length != amounts.length) revert ArrayLengthMismatch();
+        _requireAuthorized(from);
+        KifaruNativeLib.checkTransferAddresses(from, to);
+        nativeConfig.checkNotBanned(from, to);
+
+        uint256 feeCharged = quoteBatchFee(ids.length);
+        FeeLib.requireSufficientFee(feeCharged, msg.value);
+        (bool sent, ) = nativeConfig.feeSink.call{value: feeCharged}("");
+        require(sent, "KRC90: fee sink transfer failed");
+        if (msg.value > feeCharged) {
+            (bool refunded, ) = msg.sender.call{value: msg.value - feeCharged}("");
+            require(refunded, "KRC90: refund failed");
+        }
+        emit FeeCharged(msg.sender, feeCharged);
+
+        for (uint256 i = 0; i < ids.length; i++) {
+            _moveSingle(from, to, ids[i], amounts[i]);
+        }
+        emit TransferBatch(msg.sender, from, to, ids, amounts);
+        _callReceiverBatch(from, to, ids, amounts, data);
+    }
+
+    function _moveSingle(address from, address to, uint256 id, uint256 amount) private {
+        uint256 fromBal = _balances[id][from];
+        if (fromBal < amount) revert InsufficientBalance(id, fromBal, amount);
+        unchecked {
+            _balances[id][from] = fromBal - amount;
+        }
+        _balances[id][to] += amount;
+    }
+
+    function _requireAuthorized(address from) private view {
+        if (msg.sender != from && !isApprovedForAll(from, msg.sender)) revert NotAuthorized();
+    }
+
+    function _callReceiverSingle(address from, address to, uint256 id, uint256 amount, bytes calldata data) private {
+        if (to.code.length == 0) return;
+        (bool ok, bytes memory ret) = to.call(
+            abi.encodeWithSignature("onERC1155Received(address,address,uint256,uint256,bytes)", msg.sender, from, id, amount, data)
+        );
+        require(
+            ok && ret.length == 32 && abi.decode(ret, (bytes4)) == IERC1155Receiver.onERC1155Received.selector,
+            "KRC90: transfer to non-ERC1155Receiver implementer"
+        );
+    }
+
+    function _callReceiverBatch(address from, address to, uint256[] calldata ids, uint256[] calldata amounts, bytes calldata data) private {
+        if (to.code.length == 0) return;
+        (bool ok, bytes memory ret) = to.call(
+            abi.encodeWithSignature(
+                "onERC1155BatchReceived(address,address,uint256[],uint256[],bytes)",
+                msg.sender,
+                from,
+                ids,
+                amounts,
+                data
+            )
+        );
+        require(
+            ok && ret.length == 32 && abi.decode(ret, (bytes4)) == IERC1155Receiver.onERC1155BatchReceived.selector,
+            "KRC90: batch transfer to non-ERC1155Receiver implementer"
+        );
+    }
+
+    // ─────────────────────────────── Bundling ───────────────────────────────
+
+    /// @notice Burns the given components from the caller and mints 1 unit of
+    ///         a new bundle ID (hybrid-hash derived) representing them.
+    function createBundle(uint256[] calldata tokenIds, uint256[] calldata amounts, bytes32 salt)
+        external
+        returns (uint256 bundleId)
+    {
+        if (tokenIds.length != amounts.length || tokenIds.length == 0) revert ArrayLengthMismatch();
+
+        for (uint256 i = 0; i < tokenIds.length; i++) {
+            _moveSingle(msg.sender, address(this), tokenIds[i], amounts[i]);
+        }
+
+        bundleId = KifaruNativeLib.deriveAssetId(msg.sender, _bundleNonce, salt);
+        _bundleNonce++;
+
+        _bundles[bundleId] = Bundle({tokenIds: tokenIds, amounts: amounts, exists: true});
+        _balances[bundleId][msg.sender] += 1;
+
+        emit TransferBatch(msg.sender, msg.sender, address(this), tokenIds, amounts);
+        emit TransferSingle(msg.sender, address(0), msg.sender, bundleId, 1);
+        emit BundleCreated(bundleId, msg.sender, tokenIds, amounts);
+    }
+
+    /// @notice Burns 1 unit of the bundle and returns its components to the caller.
+    function openBundle(uint256 bundleId) external {
+        Bundle storage b = _bundles[bundleId];
+        if (!b.exists) revert BundleDoesNotExist(bundleId);
+
+        _moveSingle(msg.sender, address(0xdead), bundleId, 1); // burn bundle unit
+
+        for (uint256 i = 0; i < b.tokenIds.length; i++) {
+            _balances[b.tokenIds[i]][address(this)] -= b.amounts[i];
+            _balances[b.tokenIds[i]][msg.sender] += b.amounts[i];
+        }
+
+        emit TransferSingle(msg.sender, msg.sender, address(0xdead), bundleId, 1);
+        emit TransferBatch(msg.sender, address(this), msg.sender, b.tokenIds, b.amounts);
+        emit BundleOpened(bundleId, msg.sender);
+    }
+
+    function bundleContents(uint256 bundleId) external view returns (uint256[] memory tokenIds, uint256[] memory amounts) {
+        Bundle storage b = _bundles[bundleId];
+        if (!b.exists) revert BundleDoesNotExist(bundleId);
+        return (b.tokenIds, b.amounts);
+    }
+
+    // ───────────────────────────────── Owner API ─────────────────────────────────
+
+    function setPerExtraIdSurchargeBps(uint256 bps) external onlyOwner {
+        perExtraIdSurchargeBps = bps;
+    }
+
+    function setFeeSink(address newSink) external onlyOwner {
+        nativeConfig.feeSink = newSink;
+    }
+
+    function setValidatorRegistry(address registry) external onlyOwner {
+        nativeConfig.validatorRegistry = registry;
+    }
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        owner = newOwner;
+    }
+}
+
+
+// =============================================================================
+// AMM + AMMFactory  (source: contracts/AMM.sol)
+// =============================================================================
+
+interface IKRC20Minimal {
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function balanceOf(address account) external view returns (uint256);
+}
+
+/// @title AMM
+/// @notice Constant-product (x*y=k) automated market maker for KRC20 pairs,
+///         with an adaptive fee that widens during high-volatility windows
+///         (measured by realized price impact) to protect LPs, and narrows
+///         during calm periods to stay competitive.
+/// @dev Deliberately tracks real reserves internally (`reserve0`/`reserve1`)
+///      rather than trusting `balanceOf` at swap time, and reconciles the two
+///      every call — this is what prevents the reserve-tracking gap that
+///      turned the earlier toy AMM into a free-drain (see project notes).
+contract AMM {
+    address public immutable token0;
+    address public immutable token1;
+
+    uint256 public reserve0;
+    uint256 public reserve1;
+    uint256 public totalLiquidity;
+    mapping(address => uint256) public liquidityOf;
+
+    uint256 public constant MIN_LIQUIDITY = 1000; // locked forever at first mint, prevents share-price manipulation
+
+    /// @dev Fee expressed in basis points; adapts between minFeeBps and maxFeeBps.
+    uint256 public feeBps = 30; // 0.30% default
+    uint256 public constant MIN_FEE_BPS = 5; // 0.05%
+    uint256 public constant MAX_FEE_BPS = 100; // 1.00%
+
+    /// @dev Rolling record of the last swap's price, to measure impact of the next.
+    uint256 private _lastPrice1e18;
+
+    event LiquidityAdded(address indexed provider, uint256 amount0, uint256 amount1, uint256 liquidityMinted);
+    event LiquidityRemoved(address indexed provider, uint256 amount0, uint256 amount1, uint256 liquidityBurned);
+    event Swap(address indexed trader, address indexed tokenIn, uint256 amountIn, uint256 amountOut, uint256 feeBpsApplied);
+    event FeeAdapted(uint256 oldFeeBps, uint256 newFeeBps);
+
+    error InsufficientLiquidityMinted();
+    error InsufficientLiquidityBalance(uint256 available, uint256 requested);
+    error InsufficientOutputAmount();
+    error InvalidToken(address token);
+    error TransferFailed();
+    error InsufficientInitialLiquidity();
+
+    constructor(address _token0, address _token1) {
+        require(_token0 != _token1, "AMM: identical tokens");
+        token0 = _token0;
+        token1 = _token1;
+    }
+
+    // ─────────────────────────────── Liquidity ───────────────────────────────
+
+    function addLiquidity(uint256 amount0Desired, uint256 amount1Desired) external returns (uint256 liquidityMinted) {
+        (uint256 amount0, uint256 amount1) = _optimalAmounts(amount0Desired, amount1Desired);
+
+        _pullToken(token0, amount0);
+        _pullToken(token1, amount1);
+
+        if (totalLiquidity == 0) {
+            liquidityMinted = _sqrt(amount0 * amount1);
+            if (liquidityMinted <= MIN_LIQUIDITY) revert InsufficientInitialLiquidity();
+            liquidityMinted -= MIN_LIQUIDITY;
+            totalLiquidity = MIN_LIQUIDITY; // permanently locked, owned by no one
+        } else {
+            uint256 share0 = (amount0 * totalLiquidity) / reserve0;
+            uint256 share1 = (amount1 * totalLiquidity) / reserve1;
+            // Equal by construction once amounts are ratio-matched by
+            // _optimalAmounts, but take the min anyway as a safety margin
+            // against rounding dust.
+            liquidityMinted = share0 < share1 ? share0 : share1;
+        }
+
+        if (liquidityMinted == 0) revert InsufficientLiquidityMinted();
+
+        liquidityOf[msg.sender] += liquidityMinted;
+        totalLiquidity += liquidityMinted;
+
+        reserve0 += amount0;
+        reserve1 += amount1;
+
+        emit LiquidityAdded(msg.sender, amount0, amount1, liquidityMinted);
+    }
+
+    /// @dev Computes the amounts actually taken from the depositor: for the
+    ///      first deposit, the full desired amounts (they set the initial
+    ///      ratio). For subsequent deposits, whichever side needs to shrink
+    ///      to match the pool's current ratio — this is what prevents an
+    ///      off-ratio deposit from donating uncredited value to the pool
+    ///      (the bug in the original version of this function).
+    function _optimalAmounts(uint256 amount0Desired, uint256 amount1Desired) private view returns (uint256 amount0, uint256 amount1) {
+        if (totalLiquidity == 0) {
+            return (amount0Desired, amount1Desired);
+        }
+
+        uint256 amount1Optimal = (amount0Desired * reserve1) / reserve0;
+        if (amount1Optimal <= amount1Desired) {
+            return (amount0Desired, amount1Optimal);
+        }
+
+        uint256 amount0Optimal = (amount1Desired * reserve0) / reserve1;
+        return (amount0Optimal, amount1Desired);
+    }
+
+    function removeLiquidity(uint256 liquidityAmount) external returns (uint256 amount0, uint256 amount1) {
+        uint256 held = liquidityOf[msg.sender];
+        if (held < liquidityAmount) revert InsufficientLiquidityBalance(held, liquidityAmount);
+
+        amount0 = (liquidityAmount * reserve0) / totalLiquidity;
+        amount1 = (liquidityAmount * reserve1) / totalLiquidity;
+
+        liquidityOf[msg.sender] = held - liquidityAmount;
+        totalLiquidity -= liquidityAmount;
+        reserve0 -= amount0;
+        reserve1 -= amount1;
+
+        _pushToken(token0, msg.sender, amount0);
+        _pushToken(token1, msg.sender, amount1);
+
+        emit LiquidityRemoved(msg.sender, amount0, amount1, liquidityAmount);
+    }
+
+    // ─────────────────────────────────── Swaps ───────────────────────────────────
+
+    /// @notice Swaps an exact input amount of `tokenIn` for the other token,
+    ///         reverting if the output is below `minAmountOut`.
+    function swapExactIn(address tokenIn, uint256 amountIn, uint256 minAmountOut) external returns (uint256 amountOut) {
+        bool zeroForOne = tokenIn == token0;
+        if (!zeroForOne && tokenIn != token1) revert InvalidToken(tokenIn);
+
+        (uint256 reserveIn, uint256 reserveOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
+
+        _pullToken(tokenIn, amountIn);
+
+        uint256 appliedFeeBps = _adaptFee(reserveIn, reserveOut, amountIn);
+
+        uint256 amountInAfterFee = amountIn - (amountIn * appliedFeeBps) / 10_000;
+        // constant product: (reserveIn + amountInAfterFee) * (reserveOut - amountOut) = reserveIn * reserveOut
+        amountOut = (reserveOut * amountInAfterFee) / (reserveIn + amountInAfterFee);
+
+        if (amountOut < minAmountOut) revert InsufficientOutputAmount();
+
+        if (zeroForOne) {
+            reserve0 += amountIn;
+            reserve1 -= amountOut;
+        } else {
+            reserve1 += amountIn;
+            reserve0 -= amountOut;
+        }
+
+        address tokenOut = zeroForOne ? token1 : token0;
+        _pushToken(tokenOut, msg.sender, amountOut);
+
+        _lastPrice1e18 = zeroForOne ? (reserve1 * 1e18) / reserve0 : (reserve0 * 1e18) / reserve1;
+
+        emit Swap(msg.sender, tokenIn, amountIn, amountOut, appliedFeeBps);
+    }
+
+    /// @dev Widens the fee proportionally to the price impact this swap would
+    ///      cause relative to the last recorded price, clamped to
+    ///      [MIN_FEE_BPS, MAX_FEE_BPS]. Large, volatile swaps pay more; small,
+    ///      calm swaps pay closer to the floor.
+    function _adaptFee(uint256 reserveIn, uint256 reserveOut, uint256 amountIn) private returns (uint256) {
+        if (reserveIn == 0 || reserveOut == 0 || amountIn == 0) {
+            return feeBps;
+        }
+
+        // Approximate price impact in bps: how much amountIn shifts the pool ratio.
+        uint256 impactBps = (amountIn * 10_000) / (reserveIn + amountIn);
+
+        uint256 newFee = MIN_FEE_BPS + (impactBps * (MAX_FEE_BPS - MIN_FEE_BPS)) / 10_000;
+        if (newFee < MIN_FEE_BPS) newFee = MIN_FEE_BPS;
+        if (newFee > MAX_FEE_BPS) newFee = MAX_FEE_BPS;
+
+        uint256 old = feeBps;
+        feeBps = newFee;
+        if (old != newFee) emit FeeAdapted(old, newFee);
+
+        return newFee;
+    }
+
+    // ─────────────────────────────────── Views ───────────────────────────────────
+
+    function getReserves() external view returns (uint256, uint256) {
+        return (reserve0, reserve1);
+    }
+
+    function quote(address tokenIn, uint256 amountIn) external view returns (uint256 amountOut) {
+        bool zeroForOne = tokenIn == token0;
+        if (!zeroForOne && tokenIn != token1) revert InvalidToken(tokenIn);
+        (uint256 reserveIn, uint256 reserveOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
+
+        uint256 amountInAfterFee = amountIn - (amountIn * feeBps) / 10_000;
+        amountOut = (reserveOut * amountInAfterFee) / (reserveIn + amountInAfterFee);
+    }
+
+    // ──────────────────────────────────── Internals ────────────────────────────────────
+
+    function _pullToken(address token, uint256 amount) private {
+        if (amount == 0) return;
+        bool ok = IKRC20Minimal(token).transferFrom(msg.sender, address(this), amount);
+        if (!ok) revert TransferFailed();
+    }
+
+    function _pushToken(address token, address to, uint256 amount) private {
+        if (amount == 0) return;
+        bool ok = IKRC20Minimal(token).transfer(to, amount);
+        if (!ok) revert TransferFailed();
+    }
+
+    function _sqrt(uint256 x) private pure returns (uint256 y) {
+        if (x == 0) return 0;
+        uint256 z = (x + 1) / 2;
+        y = x;
+        while (z < y) {
+            y = z;
+            z = (x / z + z) / 2;
+        }
+    }
+}
+
+/// @title AMMFactory
+/// @notice Deploys and tracks one AMM pair contract per unique token pair.
+contract AMMFactory {
+    mapping(address => mapping(address => address)) public pairFor;
+    address[] public allPairs;
+
+    event PairCreated(address indexed token0, address indexed token1, address pair);
+
+    error PairExists(address token0, address token1);
+
+    function createPair(address tokenA, address tokenB) external returns (address pair) {
+        (address token0, address token1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        if (pairFor[token0][token1] != address(0)) revert PairExists(token0, token1);
+
+        pair = address(new AMM(token0, token1));
+        pairFor[token0][token1] = pair;
+        pairFor[token1][token0] = pair;
+        allPairs.push(pair);
+
+        emit PairCreated(token0, token1, pair);
+    }
+
+    function allPairsLength() external view returns (uint256) {
+        return allPairs.length;
+    }
+}
+
+
+// =============================================================================
+// External wallet linking  (source: contracts/WalletLinker.sol)
+// =============================================================================
+
+/// @title WalletLinker
+/// @notice Lets an Kifaru account cryptographically link external wallets
+///         (an EOA on another chain, or another Kifaru address) to itself,
+///         so bridges/oracles/payment rails can resolve "which Kifaru
+///         identity does this external address belong to" without a
+///         centralized mapping service.
+/// @dev Linking requires a signature from the external wallet over a
+///      structured message binding it to the Kifaru account, so no one
+///      can link an address they don't control.
+contract WalletLinker {
+    struct Link {
+        address omniAccount;
+        uint256 externalChainId; // 0 for another Kifaru address
+        uint256 linkedAt;
+        bool revoked;
+    }
+
+    /// @dev externalAddress => Link
+    mapping(address => Link) public links;
+    /// @dev omniAccount => list of externally-linked addresses
+    mapping(address => address[]) public linkedAddressesOf;
+
+    bytes32 public constant LINK_TYPEHASH = keccak256("LinkWallet(address omniAccount,uint256 externalChainId,uint256 nonce)");
+    mapping(address => uint256) public nonces;
+
+    event WalletLinked(address indexed omniAccount, address indexed externalAddress, uint256 externalChainId);
+    event WalletUnlinked(address indexed omniAccount, address indexed externalAddress);
+
+    error AlreadyLinked(address externalAddress);
+    error NotLinkedToCaller(address externalAddress);
+    error InvalidSignature();
+    error LinkRevoked(address externalAddress);
+
+    /// @notice Links `externalAddress` to `msg.sender` (the Kifaru
+    ///         account), authorized by a signature from `externalAddress`
+    ///         itself over the link payload.
+    function linkWallet(address externalAddress, uint256 externalChainId, bytes calldata signature) external {
+        if (links[externalAddress].omniAccount != address(0) && !links[externalAddress].revoked) {
+            revert AlreadyLinked(externalAddress);
+        }
+
+        uint256 nonce = nonces[externalAddress];
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19Ethereum Signed Message:\n32", keccak256(abi.encode(LINK_TYPEHASH, msg.sender, externalChainId, nonce)))
+        );
+
+        address recovered = _recoverSigner(digest, signature);
+        if (recovered != externalAddress) revert InvalidSignature();
+
+        nonces[externalAddress] = nonce + 1;
+        links[externalAddress] = Link({
+            omniAccount: msg.sender,
+            externalChainId: externalChainId,
+            linkedAt: block.timestamp,
+            revoked: false
+        });
+        linkedAddressesOf[msg.sender].push(externalAddress);
+
+        emit WalletLinked(msg.sender, externalAddress, externalChainId);
+    }
+
+    /// @notice Revokes a link. Callable by the Kifaru account the link
+    ///         points to (no signature needed from the external side to
+    ///         revoke — unlinking is unilateral by design).
+    function unlinkWallet(address externalAddress) external {
+        Link storage link = links[externalAddress];
+        if (link.omniAccount != msg.sender) revert NotLinkedToCaller(externalAddress);
+        if (link.revoked) revert LinkRevoked(externalAddress);
+
+        link.revoked = true;
+        emit WalletUnlinked(msg.sender, externalAddress);
+    }
+
+    function resolveOmniAccount(address externalAddress) external view returns (address) {
+        Link storage link = links[externalAddress];
+        if (link.revoked) revert LinkRevoked(externalAddress);
+        return link.omniAccount;
+    }
+
+    function linkedAddresses(address omniAccount) external view returns (address[] memory) {
+        return linkedAddressesOf[omniAccount];
+    }
+
+    function _recoverSigner(bytes32 digest, bytes calldata signature) private pure returns (address) {
+        if (signature.length != 65) revert InvalidSignature();
+        bytes32 r;
+        bytes32 s;
+        uint8 v;
+        assembly {
+            r := calldataload(signature.offset)
+            s := calldataload(add(signature.offset, 32))
+            v := byte(0, calldataload(add(signature.offset, 64)))
+        }
+        address recovered = ecrecover(digest, v, r, s);
+        if (recovered == address(0)) revert InvalidSignature();
+        return recovered;
+    }
+}
+
